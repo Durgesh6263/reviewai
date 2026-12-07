@@ -286,6 +286,7 @@ describe('STEP 28: Pilot Business Success & Retention Insights Test Suite', () =
           }
           throw new Error('Invalid token');
         }),
+        getUserAccountStatus: jest.fn().mockResolvedValue('active'),
       };
 
       const authMiddleware = createAuthMiddleware(mockAuthService as any);

@@ -1346,6 +1346,7 @@ export class RazorpayService {
           ...history[orderIdx],
           ...fullRecord,
           id: history[orderIdx].id,
+          created_at: history[orderIdx].status === 'SUCCESS' ? history[orderIdx].created_at : fullRecord.created_at,
           status: 'SUCCESS',
         };
       } else if (!history.some((p) => p.razorpay_payment_id === record.razorpay_payment_id)) {
@@ -1377,26 +1378,36 @@ export class RazorpayService {
         .maybeSingle();
 
       if (sub?.id) {
-        await this.supabase.from('invoices').insert({
-          id: crypto.randomUUID(),
-          subscription_id: sub.id,
-          business_id: record.business_id,
-          stripe_invoice_id: record.razorpay_payment_id,
-          invoice_number: `INV-RZP-${Date.now().toString().slice(-6)}`,
-          status: 'paid',
-          amount_cents: record.amount_cents,
-          amount_paid_cents: record.amount_cents,
-          currency: record.currency || 'INR',
-          period_start: new Date().toISOString(),
-          period_end: (record.is_lifetime || record.duration_months === 0)
-            ? '9999-12-31T23:59:59.000Z'
-            : new Date(Date.now() + record.duration_months * 30 * 86400000).toISOString(),
-          due_date: null,
-          paid_at: record.created_at,
-          invoice_pdf_url: null,
-          hosted_invoice_url: null,
-          created_at: record.created_at,
-        });
+        const { data: existingInvoice } = record.razorpay_payment_id
+          ? await this.supabase
+              .from('invoices')
+              .select('id')
+              .eq('stripe_invoice_id', record.razorpay_payment_id)
+              .maybeSingle()
+          : { data: null };
+
+        if (!existingInvoice) {
+          await this.supabase.from('invoices').insert({
+            id: crypto.randomUUID(),
+            subscription_id: sub.id,
+            business_id: record.business_id,
+            stripe_invoice_id: record.razorpay_payment_id,
+            invoice_number: `INV-RZP-${Date.now().toString().slice(-6)}`,
+            status: 'paid',
+            amount_cents: record.amount_cents,
+            amount_paid_cents: record.amount_cents,
+            currency: record.currency || 'INR',
+            period_start: new Date().toISOString(),
+            period_end: (record.is_lifetime || record.duration_months === 0)
+              ? '9999-12-31T23:59:59.000Z'
+              : new Date(Date.now() + record.duration_months * 30 * 86400000).toISOString(),
+            due_date: null,
+            paid_at: record.created_at,
+            invoice_pdf_url: null,
+            hosted_invoice_url: null,
+            created_at: record.created_at,
+          });
+        }
       }
     } catch (invoiceErr) {
       logger.warn({ invoiceErr }, 'Non-fatal error creating invoice row');

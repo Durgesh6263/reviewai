@@ -1487,6 +1487,24 @@ export class EntitlementService {
       .maybeSingle();
 
     const existingMeta = (existingSub?.metadata as any) || {};
+
+    // Crash-recovery idempotency guard: if this exact Razorpay payment or paid order already
+    // activated the subscription, return existing entitlement without re-archiving or resetting dates.
+    if (
+      existingSub &&
+      ((params.razorpayPaymentId && existingMeta.razorpay_payment_id === params.razorpayPaymentId) ||
+        (params.razorpayOrderId &&
+          existingMeta.razorpay_order_id === params.razorpayOrderId &&
+          existingMeta.payment_status === 'SUCCESS'))
+    ) {
+      logger.info(
+        { businessId, razorpayPaymentId: params.razorpayPaymentId, razorpayOrderId: params.razorpayOrderId },
+        'Idempotent skip: subscription already activated for this payment/order'
+      );
+      this.invalidateEntitlementCache(businessId);
+      return this.parseSubscriptionRecord(existingSub);
+    }
+
     const existingHistory: any[] = Array.isArray(existingMeta.history) ? [...existingMeta.history] : [];
 
     // If existingSub has an active or previously activated plan, preserve it in history

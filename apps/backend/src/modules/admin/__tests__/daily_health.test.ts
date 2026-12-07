@@ -409,6 +409,7 @@ describe('STEP 31: Daily Pilot Health & Operational Monitoring', () => {
             return { sub: 'owner-uuid', role: 'business_owner', email: 'owner@biz.com' };
           throw new Error('Invalid token');
         }),
+        getUserAccountStatus: jest.fn().mockResolvedValue('active'),
       };
 
       const authMiddleware = createAuthMiddleware(mockAuthService as any);

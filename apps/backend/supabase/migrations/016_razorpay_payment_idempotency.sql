@@ -10,8 +10,12 @@
 --    short-lived PROCESSING lease so a payment can never activate twice.
 -- 4. Prevents late payment.failed events from overwriting SUCCESS or REFUNDED
 --    payments/orders.
--- 5. Enforces strict RLS, FORCE RLS, and least-privilege service_role grants.
+-- 5. Backfills historical orders, payments, and subscriptions so prior successful
+--    payments can never be reprocessed.
+-- 6. Enforces strict RLS, FORCE RLS, and least-privilege service_role grants.
 -- ============================================================================
+
+BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -650,3 +654,272 @@ BEGIN
     END IF;
 END
 $$;
+
+-- ============================================================================
+-- IDEMPOTENT BACKFILL OF HISTORICAL ORDERS, PAYMENTS & SUBSCRIPTIONS
+-- ============================================================================
+DO $$
+DECLARE
+    v_rec record;
+    v_hist_item jsonb;
+    v_sub record;
+BEGIN
+    -- 1. Backfill from admin_settings.limits->'payment_history' (prioritize SUCCESS/REFUNDED first)
+    IF to_regclass('public.admin_settings') IS NOT NULL THEN
+        FOR v_rec IN
+            SELECT
+                NULLIF(trim(elem->>'razorpay_order_id'), '') AS order_id,
+                NULLIF(trim(elem->>'razorpay_payment_id'), '') AS payment_id,
+                COALESCE(NULLIF(trim(elem->>'business_id'), ''), 'unknown_business') AS business_id,
+                NULLIF(trim(elem->>'user_id'), '') AS user_id,
+                NULLIF(trim(elem->>'user_email'), '') AS user_email,
+                NULLIF(trim(elem->>'business_name'), '') AS business_name,
+                COALESCE(NULLIF(trim(elem->>'plan_id'), ''), 'base') AS plan_id,
+                COALESCE(NULLIF(trim(elem->>'plan_name'), ''), 'Plan') AS plan_name,
+                COALESCE(NULLIF(trim(elem->>'plan_version_id'), ''), 'v1') AS plan_version_id,
+                CASE WHEN (elem->>'duration_months') ~ '^-?\d+$' THEN (elem->>'duration_months')::integer ELSE 1 END AS duration_months,
+                NULLIF(trim(elem->>'duration_key'), '') AS duration_key,
+                COALESCE((elem->>'is_lifetime') = 'true', false) AS is_lifetime,
+                CASE WHEN (elem->>'amount_inr') ~ '^-?\d+(\.\d+)?$' THEN (elem->>'amount_inr')::numeric(12,2) ELSE 0 END AS amount_inr,
+                CASE WHEN (elem->>'amount_cents') ~ '^-?\d+$' THEN (elem->>'amount_cents')::integer ELSE 0 END AS amount_cents,
+                COALESCE(NULLIF(upper(trim(elem->>'currency')), ''), 'INR') AS currency,
+                CASE
+                    WHEN upper(COALESCE(elem->>'status', '')) IN ('PENDING', 'PROCESSING', 'SUCCESS', 'FAILED', 'REFUNDED')
+                        THEN upper(elem->>'status')
+                    WHEN upper(COALESCE(elem->>'status', '')) = 'CREATED'
+                        THEN 'PENDING'
+                    ELSE 'PENDING'
+                END AS normalized_status,
+                NULLIF(trim(elem->>'verification_source'), '') AS verification_source,
+                CASE
+                    WHEN (elem->>'created_at') ~ '^\d{4}-\d{2}-\d{2}' THEN (elem->>'created_at')::timestamptz
+                    ELSE now()
+                END AS created_ts
+            FROM public.admin_settings s,
+                 LATERAL jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(s.limits->'payment_history') = 'array'
+                          THEN s.limits->'payment_history'
+                          ELSE '[]'::jsonb
+                     END
+                 ) AS elem
+            WHERE NULLIF(trim(elem->>'razorpay_order_id'), '') IS NOT NULL
+            ORDER BY
+                CASE upper(COALESCE(elem->>'status', ''))
+                    WHEN 'SUCCESS' THEN 1
+                    WHEN 'REFUNDED' THEN 2
+                    WHEN 'FAILED' THEN 3
+                    ELSE 4
+                END,
+                created_ts DESC
+        LOOP
+            INSERT INTO public.payment_transactions (
+                razorpay_order_id,
+                razorpay_payment_id,
+                business_id,
+                user_id,
+                user_email,
+                business_name,
+                plan_id,
+                plan_name,
+                plan_version_id,
+                duration_months,
+                duration_key,
+                is_lifetime,
+                amount_inr,
+                amount_cents,
+                currency,
+                status,
+                verification_source,
+                processed_at,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                v_rec.order_id,
+                v_rec.payment_id,
+                v_rec.business_id,
+                v_rec.user_id,
+                v_rec.user_email,
+                v_rec.business_name,
+                v_rec.plan_id,
+                v_rec.plan_name,
+                v_rec.plan_version_id,
+                v_rec.duration_months,
+                v_rec.duration_key,
+                v_rec.is_lifetime,
+                v_rec.amount_inr,
+                v_rec.amount_cents,
+                v_rec.currency,
+                v_rec.normalized_status,
+                v_rec.verification_source,
+                CASE WHEN v_rec.normalized_status = 'SUCCESS' THEN v_rec.created_ts ELSE NULL END,
+                v_rec.created_ts,
+                now()
+            )
+            ON CONFLICT DO NOTHING;
+        END LOOP;
+    END IF;
+
+    -- 2. Backfill paid Razorpay references from subscriptions.metadata (covers records evicted past 1000-entry cap)
+    IF to_regclass('public.subscriptions') IS NOT NULL THEN
+        FOR v_sub IN
+            SELECT
+                s.business_id::text AS business_id,
+                s.owner_id::text AS user_id,
+                s.plan_id,
+                s.price_cents,
+                s.currency,
+                s.metadata,
+                s.created_at,
+                NULLIF(trim(s.metadata->>'razorpay_order_id'), '') AS order_id,
+                NULLIF(trim(s.metadata->>'razorpay_payment_id'), '') AS payment_id
+            FROM public.subscriptions s
+            WHERE s.metadata IS NOT NULL
+        LOOP
+            IF v_sub.payment_id IS NOT NULL OR v_sub.order_id IS NOT NULL THEN
+                INSERT INTO public.payment_transactions (
+                    razorpay_order_id,
+                    razorpay_payment_id,
+                    business_id,
+                    user_id,
+                    plan_id,
+                    plan_name,
+                    plan_version_id,
+                    duration_months,
+                    duration_key,
+                    is_lifetime,
+                    amount_inr,
+                    amount_cents,
+                    currency,
+                    status,
+                    verification_source,
+                    processed_at,
+                    created_at,
+                    updated_at
+                )
+                VALUES (
+                    COALESCE(v_sub.order_id, 'legacy_sub_' || v_sub.payment_id),
+                    v_sub.payment_id,
+                    v_sub.business_id,
+                    v_sub.user_id,
+                    COALESCE(v_sub.plan_id, 'base'),
+                    COALESCE(NULLIF(trim(v_sub.metadata->>'plan_name'), ''), COALESCE(v_sub.plan_id, 'Plan')),
+                    COALESCE(NULLIF(trim(v_sub.metadata->>'plan_version_id'), ''), COALESCE(v_sub.plan_id, 'base') || '_v1'),
+                    CASE WHEN (v_sub.metadata->>'duration_months') ~ '^-?\d+$' THEN (v_sub.metadata->>'duration_months')::integer ELSE 1 END,
+                    NULLIF(trim(v_sub.metadata->>'duration'), ''),
+                    COALESCE((v_sub.metadata->>'is_lifetime') = 'true', false),
+                    COALESCE(v_sub.price_cents, 0)::numeric / 100.0,
+                    COALESCE(v_sub.price_cents, 0),
+                    COALESCE(NULLIF(upper(trim(v_sub.currency)), ''), 'INR'),
+                    'SUCCESS',
+                    COALESCE(NULLIF(trim(v_sub.metadata->>'assigned_by'), ''), 'legacy_subscription'),
+                    COALESCE(v_sub.created_at, now()),
+                    COALESCE(v_sub.created_at, now()),
+                    now()
+                )
+                ON CONFLICT DO NOTHING;
+            END IF;
+
+            IF jsonb_typeof(v_sub.metadata->'history') = 'array' THEN
+                FOR v_hist_item IN SELECT jsonb_array_elements(v_sub.metadata->'history')
+                LOOP
+                    IF NULLIF(trim(v_hist_item->>'razorpay_payment_id'), '') IS NOT NULL
+                       OR NULLIF(trim(v_hist_item->>'razorpay_order_id'), '') IS NOT NULL THEN
+                        INSERT INTO public.payment_transactions (
+                            razorpay_order_id,
+                            razorpay_payment_id,
+                            business_id,
+                            user_id,
+                            plan_id,
+                            plan_name,
+                            plan_version_id,
+                            duration_months,
+                            amount_inr,
+                            amount_cents,
+                            currency,
+                            status,
+                            verification_source,
+                            processed_at,
+                            created_at,
+                            updated_at
+                        )
+                        VALUES (
+                            COALESCE(NULLIF(trim(v_hist_item->>'razorpay_order_id'), ''), 'legacy_hist_' || trim(v_hist_item->>'razorpay_payment_id')),
+                            NULLIF(trim(v_hist_item->>'razorpay_payment_id'), ''),
+                            v_sub.business_id,
+                            v_sub.user_id,
+                            COALESCE(NULLIF(trim(v_hist_item->>'plan_id'), ''), 'base'),
+                            COALESCE(NULLIF(trim(v_hist_item->>'plan_name'), ''), 'Plan'),
+                            COALESCE(NULLIF(trim(v_hist_item->>'plan_version_id'), ''), 'v1'),
+                            CASE WHEN (v_hist_item->>'duration_months') ~ '^-?\d+$' THEN (v_hist_item->>'duration_months')::integer ELSE 1 END,
+                            CASE WHEN (v_hist_item->>'price_inr') ~ '^-?\d+(\.\d+)?$' THEN (v_hist_item->>'price_inr')::numeric(12,2) ELSE 0 END,
+                            CASE WHEN (v_hist_item->>'price_cents') ~ '^-?\d+$' THEN (v_hist_item->>'price_cents')::integer ELSE 0 END,
+                            'INR',
+                            'SUCCESS',
+                            'legacy_subscription_history',
+                            now(),
+                            COALESCE(v_sub.created_at, now()),
+                            now()
+                        )
+                        ON CONFLICT DO NOTHING;
+                    END IF;
+                END LOOP;
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- 3. Backfill paid Razorpay invoices (stripe_invoice_id LIKE 'pay_%') missing from above sources
+    IF to_regclass('public.invoices') IS NOT NULL THEN
+        FOR v_rec IN
+            SELECT
+                i.business_id::text AS business_id,
+                i.stripe_invoice_id AS payment_id,
+                COALESCE(i.amount_cents, 0) AS amount_cents,
+                COALESCE(NULLIF(upper(trim(i.currency)), ''), 'INR') AS currency,
+                COALESCE(i.paid_at, i.created_at, now()) AS paid_ts
+            FROM public.invoices i
+            WHERE i.status = 'paid'
+              AND i.stripe_invoice_id IS NOT NULL
+              AND i.stripe_invoice_id LIKE 'pay_%'
+        LOOP
+            INSERT INTO public.payment_transactions (
+                razorpay_order_id,
+                razorpay_payment_id,
+                business_id,
+                plan_id,
+                plan_name,
+                plan_version_id,
+                duration_months,
+                amount_inr,
+                amount_cents,
+                currency,
+                status,
+                verification_source,
+                processed_at,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                'legacy_inv_' || v_rec.payment_id,
+                v_rec.payment_id,
+                v_rec.business_id,
+                'legacy',
+                'Legacy Plan',
+                'v1',
+                1,
+                v_rec.amount_cents::numeric / 100.0,
+                v_rec.amount_cents,
+                v_rec.currency,
+                'SUCCESS',
+                'legacy_invoice',
+                v_rec.paid_ts,
+                v_rec.paid_ts,
+                now()
+            )
+            ON CONFLICT DO NOTHING;
+        END LOOP;
+    END IF;
+END
+$$;
+
+COMMIT;

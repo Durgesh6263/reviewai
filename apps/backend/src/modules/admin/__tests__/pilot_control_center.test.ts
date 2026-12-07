@@ -268,6 +268,7 @@ describe('STEP 29: Pilot Launch Control Center & Incident Monitoring Test Suite'
           }
           throw new Error('Invalid token');
         }),
+        getUserAccountStatus: jest.fn().mockResolvedValue('active'),
       };
 
       const authMiddleware = createAuthMiddleware(mockAuthService as any);

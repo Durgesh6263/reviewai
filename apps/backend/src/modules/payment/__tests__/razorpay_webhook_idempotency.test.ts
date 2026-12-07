@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { RazorpayService } from '../razorpay-service';
 import { SubscriptionController } from '../../subscription/controller';
-import { entitlementService } from '../../subscription/entitlement';
+import { entitlementService, EntitlementService } from '../../subscription/entitlement';
 import { planConfigService } from '../../admin/plan-config-service';
 import { validateEnvironment } from '../../../config/env';
 
@@ -176,6 +176,10 @@ describe('Razorpay Webhook Security, Raw Body & Atomic DB Idempotency', () => {
             }
             if (table === 'subscriptions') {
               return { data: { id: 'sub_1' }, error: null };
+            }
+            if (table === 'invoices') {
+              const row = invoices.find((inv) => inv[state.eqField] === state.eqVal) || null;
+              return { data: row, error: null };
             }
             return { data: null, error: null };
           }),
@@ -352,5 +356,129 @@ describe('Razorpay Webhook Security, Raw Body & Atomic DB Idempotency', () => {
     expect(lateFailRes.status).toBe('ignored_already_succeeded');
     expect(db.transactions.get('order_atomic_1')?.status).toBe('SUCCESS');
     expect(db.paymentHistory.find((p) => p.razorpay_order_id === 'order_atomic_1')?.status).toBe('SUCCESS');
+    expect(db.invoices.length).toBe(1);
+  });
+
+  it('recovers cleanly from crash between subscription activation and completion without duplicating activation or invoices', async () => {
+    const db = createStatefulPaymentSupabase();
+
+    // Simulate state after a mid-flight crash:
+    // 1) Order is stuck in PROCESSING with an expired lock (locked_until elapsed),
+    // 2) EntitlementService.activatePlan already wrote subscription metadata,
+    // 3) recordPayment already created the invoice row,
+    // 4) complete_razorpay_payment had NOT run before process crash.
+    db.transactions.set('order_crash_1', {
+      id: 'tx_crash_1',
+      razorpay_order_id: 'order_crash_1',
+      razorpay_payment_id: 'pay_crash_1',
+      business_id: 'biz_crash_1',
+      user_id: 'user_crash_1',
+      plan_id: 'pro',
+      plan_name: 'Pro',
+      plan_version_id: 'pro_v1',
+      duration_months: 1,
+      duration_key: 'monthly',
+      is_lifetime: false,
+      amount_inr: 499,
+      amount_cents: 49900,
+      currency: 'INR',
+      status: 'PENDING',
+      created_at: new Date().toISOString(),
+    });
+    db.invoices.push({ id: 'inv_existing_1', stripe_invoice_id: 'pay_crash_1', business_id: 'biz_crash_1' });
+
+    const planStub = [
+      {
+        id: 'pro',
+        name: 'Pro',
+        is_active: true,
+        features: { ai_reviews: true },
+        versions: [
+          {
+            version_number: 1,
+            status: 'active',
+            durations: {
+              monthly: {
+                duration_months: 1,
+                price_inr: 499,
+                monthly_qr_quota: 200,
+                monthly_ai_quota: 100,
+                max_qr_codes: 5,
+                is_enabled: true,
+              },
+            },
+          },
+        ],
+      },
+    ];
+    jest.spyOn(planConfigService, 'getPlans').mockResolvedValue(planStub as any);
+
+    const subscriptionRow = {
+      id: 'sub_crash_1',
+      business_id: 'biz_crash_1',
+      owner_id: 'user_crash_1',
+      plan_id: 'pro',
+      status: 'active',
+      billing_cycle: 'monthly',
+      price_cents: 49900,
+      currency: 'INR',
+      current_period_start: new Date().toISOString(),
+      current_period_end: new Date(Date.now() + 30 * 86400000).toISOString(),
+      metadata: {
+        plan_id: 'pro',
+        plan_name: 'Pro',
+        plan_version_id: 'pro_v1',
+        duration_months: 1,
+        monthly_qr_quota: 200,
+        monthly_ai_quota: 100,
+        razorpay_order_id: 'order_crash_1',
+        razorpay_payment_id: 'pay_crash_1',
+        payment_status: 'SUCCESS',
+        history: [],
+      },
+    };
+    const subUpsertMock = jest.fn();
+    const subSupabase: any = {
+      from: (table: string) => ({
+        select: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        upsert: subUpsertMock,
+        eq: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn(async () => {
+          if (table === 'subscriptions') return { data: subscriptionRow, error: null };
+          return { data: null, error: null };
+        }),
+      }),
+    };
+
+    const realEntitlement = new EntitlementService(subSupabase);
+    jest.spyOn(entitlementService, 'activatePlan').mockImplementation((args) => realEntitlement.activatePlan(args));
+    jest.spyOn(entitlementService, 'getBusinessEntitlement').mockImplementation(async () =>
+      (realEntitlement as any).parseSubscriptionRecord(subscriptionRow)
+    );
+
+    const service = new RazorpayService(db as any);
+    const webhookBody = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: { id: 'pay_crash_1', order_id: 'order_crash_1', amount: 49900, currency: 'INR' },
+        },
+      },
+    });
+    const webhookSig = crypto.createHmac('sha256', TEST_WEBHOOK_SECRET).update(webhookBody).digest('hex');
+
+    const retry1 = await service.handleWebhook(webhookBody, webhookSig);
+    expect(retry1.status).toBe('activated');
+    // Crash-recovery idempotency guard skips subscription re-upsert & invoice duplication
+    expect(subUpsertMock).not.toHaveBeenCalled();
+    expect(db.invoices.length).toBe(1);
+    expect(db.transactions.get('order_crash_1')?.status).toBe('SUCCESS');
+
+    const retry2 = await service.handleWebhook(webhookBody, webhookSig);
+    expect(retry2.status).toBe('already_processed');
+    expect(subUpsertMock).not.toHaveBeenCalled();
+    expect(db.invoices.length).toBe(1);
   });
 });
