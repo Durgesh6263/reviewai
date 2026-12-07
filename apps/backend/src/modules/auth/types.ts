@@ -68,6 +68,9 @@ export interface TokenPayload {
   email: string;
   role: UserRole;
   type: 'access' | 'refresh';
+  jti?: string;
+  sid?: string;
+  fid?: string;
   iat: number;
   exp: number;
 }

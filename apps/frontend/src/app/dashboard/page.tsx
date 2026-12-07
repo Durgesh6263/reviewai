@@ -33,6 +33,7 @@ import {
 import { toast } from 'react-hot-toast';
 import { SessionsChart } from '@/components/ui/chart';
 import { api } from '@/lib/api-client';
+import { getSubscriptionStatusShared } from '@/lib/subscription-status-cache';
 import { formatNumber, cn } from '@/lib/utils';
 import { FeedbackForm } from '@/components/feedback/FeedbackForm';
 
@@ -218,7 +219,7 @@ export default function DashboardOverviewPage() {
       });
   }, []);
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = async (forceRefresh = false) => {
     try {
       setIsLoading(true);
       setError(null);
@@ -247,9 +248,7 @@ export default function DashboardOverviewPage() {
         api.get<{ data: { activity: ActivityItem[] } }>(
           `/analytics/recent-activity?limit=10${selectedBusinessId !== 'all' ? `&business_id=${selectedBusinessId}` : ''}`
         ),
-        api.get<{ data: SubscriptionStatus }>(
-          `/subscription/status${subQueryString}`
-        ),
+        getSubscriptionStatusShared(subQueryString, { force: forceRefresh }),
       ]);
 
       if (metricsRes.status === 'fulfilled' && metricsRes.value?.data?.metrics) {
@@ -309,7 +308,7 @@ export default function DashboardOverviewPage() {
 
   const handleManualRefresh = async () => {
     setIsManualRefreshing(true);
-    await fetchDashboardData();
+    await fetchDashboardData(true);
     setIsManualRefreshing(false);
   };
 
@@ -432,7 +431,7 @@ export default function DashboardOverviewPage() {
       <div className="text-center py-12">
         <AlertCircle className="h-12 w-12 text-error-500 mx-auto mb-4" />
         <p className="text-error-500 mb-4">{error}</p>
-        <Button onClick={fetchDashboardData}>Retry</Button>
+        <Button onClick={() => fetchDashboardData(true)}>Retry</Button>
       </div>
     );
   }

@@ -8,6 +8,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Mail, Lock, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
+import { warmUpHostedBackend } from '@/lib/backend-warmup';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -31,9 +32,8 @@ function LoginForm() {
 
   const redirect = searchParams.get('redirect') || '/dashboard';
 
-  // Proactively warm up backend service if asleep on free-tier hosting
   useEffect(() => {
-    fetch('/api/backend/health', { method: 'GET' }).catch(() => {});
+    warmUpHostedBackend();
   }, []);
 
   const {
@@ -64,7 +64,6 @@ function LoginForm() {
       } else {
         router.push(redirect);
       }
-      router.refresh();
     } catch (error: any) {
       const errData = error.response?.data;
       const status = error.response?.status;

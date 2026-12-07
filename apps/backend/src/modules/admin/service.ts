@@ -1080,8 +1080,9 @@ export class AdminService {
         plan: (s.plan_id || 'starter') as any,
         plan_name: ent.plan_name,
         plan_version_id: ent.plan_version_id,
-        duration: meta.duration || (ent.duration_months ? `${ent.duration_months}_months` : '6_months'),
+        duration: ent.is_lifetime ? 'lifetime' : (meta.duration || (ent.duration_months ? `${ent.duration_months}_months` : '6_months')),
         duration_months: ent.duration_months,
+        is_lifetime: Boolean(ent.is_lifetime),
         status: displayStatus,
         display_status: displayStatus,
         raw_status: ent.status,
@@ -1244,9 +1245,9 @@ export class AdminService {
         if (aiRemaining === -1) hasUnlimitedAi = true;
         else totalAiRemaining += aiRemaining;
 
-        // MRR contribution for active paid subscriptions
-        if (ent && !ent.is_trial && ent.status === 'active') {
-          const durationMonths = ent.duration_months || 1;
+        // MRR contribution for active paid fixed-duration subscriptions
+        if (ent && !ent.is_trial && ent.status === 'active' && !ent.is_lifetime) {
+          const durationMonths = ent.duration_months > 0 ? ent.duration_months : 1;
           const monthlyPrice = (ent.price_inr || 0) / durationMonths;
           totalMRR += monthlyPrice;
         }
@@ -1256,7 +1257,7 @@ export class AdminService {
           name: b.name,
           slug: b.slug,
           plan: ent?.plan_name || 'Free Trial',
-          duration: ent?.duration_months ? `${ent.duration_months} Months` : (ent?.duration_days ? `${ent.duration_days} Days` : '14 Days'),
+          duration: ent?.is_lifetime ? 'Lifetime' : (ent?.duration_months ? `${ent.duration_months} Months` : (ent?.duration_days ? `${ent.duration_days} Days` : '14 Days')),
           status: ent?.status || b.status || 'inactive',
           monthly_qr_limit: qrLimit,
           qr_used: qrUsed,
@@ -1266,7 +1267,7 @@ export class AdminService {
           ai_used: aiUsed,
           ai_remaining: aiRemaining,
           ai_usage_percent: aiPercent,
-          expiry_date: ent?.end_date || null,
+          expiry_date: ent?.is_lifetime ? null : (ent?.end_date || null),
         };
       });
 
@@ -1314,7 +1315,7 @@ export class AdminService {
         displayStatus = 'FREE_TRIAL';
       }
 
-      // Map to standard plan distribution categories
+      // Map to standard plan distribution categories + dynamic custom plans
       const normalizedPlan = primaryPlan.toLowerCase();
       if (normalizedPlan.includes('unlimited')) {
         planCounts['Unlimited'] = (planCounts['Unlimited'] || 0) + 1;
@@ -1322,8 +1323,10 @@ export class AdminService {
         planCounts['Pro'] = (planCounts['Pro'] || 0) + 1;
       } else if (normalizedPlan.includes('base')) {
         planCounts['Base'] = (planCounts['Base'] || 0) + 1;
-      } else {
+      } else if (normalizedPlan.includes('free') || normalizedPlan.includes('trial') || normalizedPlan === 'none') {
         planCounts['Free Trial'] = (planCounts['Free Trial'] || 0) + 1;
+      } else {
+        planCounts[primaryPlan] = (planCounts[primaryPlan] || 0) + 1;
       }
 
       // Map to status distribution categories
@@ -1899,10 +1902,10 @@ export class AdminService {
   async updateSubscriptionPlan(
     id: string,
     plan?: string,
-    durationMonths: 1 | 6 | 12 = 6,
+    durationMonths: number = 6,
     versionNumber?: number,
     adminUserId: string = 'admin',
-    customLimits?: { monthly_qr_limit?: number; monthly_ai_limit?: number; preserve_usage?: boolean }
+    customLimits?: { monthly_qr_limit?: number; monthly_ai_limit?: number; preserve_usage?: boolean; duration_key?: string; is_lifetime?: boolean }
   ): Promise<AdminSubscription> {
     const { data: sub } = await this.supabase
       .from('subscriptions')
@@ -1955,23 +1958,34 @@ export class AdminService {
       return updatedSub;
     }
 
-    if (plan && ['base', 'pro', 'unlimited'].includes(plan.toLowerCase())) {
-      const validPlan = plan.toLowerCase() as 'base' | 'pro' | 'unlimited';
-      await entitlementService.activatePlan({
-        businessId: sub.business_id,
-        ownerId: sub.owner_id,
-        planId: validPlan,
-        durationMonths,
-        versionNumber,
-        assignedBy: adminUserId,
-        preserveUsage: customLimits?.preserve_usage ?? true,
-      });
-      const { data: updatedSub } = await this.supabase
-        .from('subscriptions')
-        .select('*')
-        .eq('id', id)
-        .single();
-      return updatedSub;
+    if (plan) {
+      const normalizedAliasMap: Record<string, string> = {
+        starter: 'base',
+        professional: 'pro',
+        enterprise: 'unlimited',
+      };
+      const candidatePlanId = normalizedAliasMap[plan.toLowerCase()] || plan.toLowerCase();
+      const configuredPlans = await planConfigService.getPlans(true);
+      const matchedPlan = configuredPlans.find(p => p.id.toLowerCase() === candidatePlanId);
+      if (matchedPlan) {
+        await entitlementService.activatePlan({
+          businessId: sub.business_id,
+          ownerId: sub.owner_id,
+          planId: matchedPlan.id,
+          durationMonths,
+          durationKey: customLimits?.duration_key,
+          isLifetime: customLimits?.is_lifetime,
+          versionNumber,
+          assignedBy: adminUserId,
+          preserveUsage: customLimits?.preserve_usage ?? true,
+        });
+        const { data: updatedSub } = await this.supabase
+          .from('subscriptions')
+          .select('*')
+          .eq('id', id)
+          .single();
+        return updatedSub;
+      }
     }
 
     if (plan) {
@@ -2712,7 +2726,7 @@ export class AdminService {
       } catch (e) {}
 
       const rawPlanId = String(meta.plan_id || request.requested_plan || '').toLowerCase().trim();
-      const planAliasMap: Record<string, 'base' | 'pro' | 'unlimited'> = {
+      const planAliasMap: Record<string, string> = {
         starter: 'base',
         base: 'base',
         professional: 'pro',
@@ -2720,10 +2734,10 @@ export class AdminService {
         enterprise: 'unlimited',
         unlimited: 'unlimited',
       };
-      const planId = planAliasMap[rawPlanId] || 'base';
+      const planId = planAliasMap[rawPlanId] || rawPlanId || 'base';
 
       // 2. Verify plan exists in config
-      const allPlans = await planConfigService.getPlans();
+      const allPlans = await planConfigService.getPlans(true);
       const planDef = allPlans.find(p => p.id === planId);
       if (!planDef) {
         throw new NotFoundError(`Configured plan '${planId}' does not exist.`);
@@ -2744,13 +2758,19 @@ export class AdminService {
         throw new NotFoundError(`No valid configuration version found for plan '${planId}'.`);
       }
 
-      // 4. Verify duration & quotas from authoritative plan version
-      const durationMonths: 1 | 6 | 12 = ([1, 6, 12].includes(Number(meta.duration_months)) ? Number(meta.duration_months) as 1 | 6 | 12 : 1);
-      const durationKey = `${durationMonths}_months` as PlanDurationKey;
-      const offering = targetVersion.durations[durationKey];
-      if (!offering) {
-        throw new ValidationError(`Duration '${durationMonths} months' is not configured for plan version ${targetVersion.version_number}.`);
+      // 4. Verify duration & quotas from authoritative plan version (supports custom months & lifetime)
+      const requestedMonths = meta.duration_months !== undefined ? Number(meta.duration_months) : undefined;
+      const resolvedDuration = planConfigService.resolveDurationOffering(
+        targetVersion.durations,
+        requestedMonths,
+        meta.duration_key || meta.duration,
+        Boolean(meta.is_lifetime)
+      );
+      if (!resolvedDuration) {
+        throw new ValidationError(`Requested duration is not configured for plan version ${targetVersion.version_number}.`);
       }
+      const offering = resolvedDuration.offering;
+      const durationMonths = offering.is_lifetime ? 0 : offering.duration_months;
 
       const authoritativePrice = offering.price_inr ?? Number(meta.price_inr || 0);
       const authoritativeQrQuota = offering.monthly_qr_quota ?? offering.monthly_qr_limit ?? offering.allocated_qr_quota;
@@ -2787,6 +2807,8 @@ export class AdminService {
         versionNumber: targetVersion.version_number,
         planVersionId: authoritativePlanVersionId,
         durationMonths: durationMonths,
+        durationKey: resolvedDuration.key,
+        isLifetime: Boolean(offering.is_lifetime),
         price: authoritativePrice,
         qrQuota: authoritativeQrQuota,
         aiQuota: authoritativeAiQuota,

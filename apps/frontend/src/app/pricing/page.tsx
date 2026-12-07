@@ -14,92 +14,162 @@ const formatLimit = (limit: number) => {
   return limit.toLocaleString();
 };
 
+interface DurationOffering {
+  key?: string;
+  label?: string;
+  duration_months: number;
+  is_lifetime?: boolean;
+  is_enabled?: boolean;
+  price_inr: number;
+  monthly_qr_quota: number;
+  monthly_ai_quota: number;
+  monthly_qr_limit?: number;
+  monthly_ai_limit?: number;
+  allocated_qr_quota?: number;
+  allocated_ai_quota?: number;
+  max_qr_codes: number;
+}
+
 interface Plan {
   id?: string;
   name: string;
   slug: string;
+  description?: string;
+  display_order?: number;
+  is_trial?: boolean;
   monthly_qr_scans: number;
   monthly_ai_generations: number;
-  features: {
-    custom_domain: boolean;
-    advanced_analytics: boolean;
-    api_access: boolean;
-    white_label: boolean;
-    priority_support: boolean;
-    ai_reviews: boolean;
-  };
-  durations?: any;
-}
-
-interface PlansResponse {
-  data: Plan[];
+  max_qr_codes?: number;
+  features: Record<string, boolean>;
+  durations?: Record<string, DurationOffering>;
 }
 
 const PLAN_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   free: Sparkles,
+  free_trial: Sparkles,
   starter: Zap,
+  base: Zap,
   pro: Shield,
+  unlimited: Crown,
   enterprise: Crown,
 };
 
 const PLAN_COLORS: Record<string, string> = {
   free: 'border-secondary-200 dark:border-secondary-700',
+  free_trial: 'border-secondary-200 dark:border-secondary-700',
   starter: 'border-blue-200 dark:border-blue-800',
+  base: 'border-blue-200 dark:border-blue-800',
   pro: 'border-purple-200 dark:border-purple-800',
+  unlimited: 'border-amber-200 dark:border-amber-800',
   enterprise: 'border-amber-200 dark:border-amber-800',
 };
 
 const PLAN_HIGHLIGHT: Record<string, string> = {
   free: 'bg-secondary-50 dark:bg-secondary-900/50',
+  free_trial: 'bg-secondary-50 dark:bg-secondary-900/50',
   starter: 'bg-blue-50 dark:bg-blue-900/20',
+  base: 'bg-blue-50 dark:bg-blue-900/20',
   pro: 'bg-purple-50 dark:bg-purple-900/20',
+  unlimited: 'bg-amber-50 dark:bg-amber-900/20',
   enterprise: 'bg-amber-50 dark:bg-amber-900/20',
 };
 
-const FEATURES_LIST = [
-  { key: 'ai_reviews', label: 'AI Review Generation', icon: Sparkles },
-  { key: 'custom_domain', label: 'Custom Domain', icon: Globe },
+const STANDARD_FEATURES = [
+  { key: 'google_reviews', label: 'Google Review Links', icon: Globe },
+  { key: 'ai_generation', label: 'AI Review Generation', icon: Sparkles },
+  { key: 'qr_customization', label: 'QR Customization', icon: Zap },
   { key: 'advanced_analytics', label: 'Advanced Analytics', icon: Zap },
   { key: 'api_access', label: 'API Access', icon: Shield },
   { key: 'white_label', label: 'White Label', icon: Crown },
   { key: 'priority_support', label: 'Priority Support', icon: Users },
 ] as const;
 
+function getDurationLabel(key: string, off?: Partial<DurationOffering>): string {
+  if (off?.label && off.label.trim()) return off.label.trim();
+  if (off?.is_lifetime || key === 'lifetime' || off?.duration_months === 0) return 'Lifetime Access';
+  const m = Number(off?.duration_months || 1);
+  return `${m} ${m === 1 ? 'Month' : 'Months'}`;
+}
+
 export default function PricingPage() {
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [durationOptions, setDurationOptions] = useState<Array<{ key: string; label: string; order: number }>>([]);
+  const [selectedDuration, setSelectedDuration] = useState<string>('1_month');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>('monthly');
 
   useEffect(() => {
     const fetchPlans = async () => {
       try {
         setIsLoading(true);
         const response: any = await api.get(`/subscription/plans?_t=${Date.now()}`);
-        const rawList = Array.isArray(response?.data) 
-          ? response.data 
-          : (Array.isArray(response?.data?.plans) 
-            ? response.data.plans 
+        const rawList = Array.isArray(response?.data)
+          ? response.data
+          : (Array.isArray(response?.data?.plans)
+            ? response.data.plans
             : (Array.isArray(response?.plans) ? response.plans : []));
-        const mappedList: Plan[] = rawList.map((p: any) => ({
-          name: p.name,
-          slug: p.id || p.slug,
-          monthly_qr_scans: p.durations?.['1_month']?.monthly_qr_quota ?? p.durations?.['1_month']?.monthly_qr_limit ?? p.monthly_qr_scans ?? -1,
-          monthly_ai_generations: p.durations?.['1_month']?.monthly_ai_quota ?? p.durations?.['1_month']?.monthly_ai_limit ?? p.monthly_ai_generations ?? -1,
-          features: {
-            custom_domain: Boolean(p.features?.custom_domain),
-            advanced_analytics: Boolean(p.features?.advanced_analytics),
-            api_access: Boolean(p.features?.api_access),
-            white_label: Boolean(p.features?.white_label),
-            priority_support: Boolean(p.features?.priority_support),
-            ai_reviews: Boolean(p.features?.ai_generation ?? p.features?.ai_reviews),
-          },
-          durations: p.durations,
-        }));
-        // Sort plans in order: free, starter, base, pro, enterprise, unlimited
-        const order = ['free', 'starter', 'base', 'pro', 'enterprise', 'unlimited'];
-        const sorted = [...mappedList].sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug));
-        setPlans(sorted);
+        const trialConf = response?.data?.trial || response?.trial;
+
+        const mappedPaid: Plan[] = rawList
+          .map((p: any) => {
+            const firstDur = Object.values(p.durations || {})[0] as DurationOffering | undefined;
+            return {
+              id: p.id || p.slug,
+              name: p.name,
+              slug: p.id || p.slug,
+              description: p.description,
+              display_order: p.display_order ?? 99,
+              is_trial: false,
+              monthly_qr_scans: firstDur?.monthly_qr_quota ?? firstDur?.monthly_qr_limit ?? p.monthly_qr_scans ?? -1,
+              monthly_ai_generations: firstDur?.monthly_ai_quota ?? firstDur?.monthly_ai_limit ?? p.monthly_ai_generations ?? -1,
+              max_qr_codes: firstDur?.max_qr_codes ?? 1,
+              features: {
+                ...(p.features || {}),
+                ai_generation: Boolean(p.features?.ai_generation ?? p.features?.ai_reviews),
+              },
+              durations: p.durations || {},
+            };
+          })
+          .sort((a: Plan, b: Plan) => (a.display_order ?? 99) - (b.display_order ?? 99));
+
+        const durMap = new Map<string, { key: string; label: string; order: number }>();
+        for (const p of mappedPaid) {
+          for (const [k, off] of Object.entries(p.durations || {})) {
+            if (!off || off.is_enabled === false) continue;
+            if (!durMap.has(k)) {
+              const isLife = Boolean(off.is_lifetime || k === 'lifetime' || off.duration_months === 0);
+              durMap.set(k, {
+                key: k,
+                label: getDurationLabel(k, off),
+                order: isLife ? Number.MAX_SAFE_INTEGER : Number(off.duration_months || 1),
+              });
+            }
+          }
+        }
+        const sortedDurs = Array.from(durMap.values()).sort((a, b) => a.order - b.order);
+        setDurationOptions(sortedDurs);
+        if (sortedDurs.length > 0) {
+          const preferred = sortedDurs.find(d => d.key === '1_month') || sortedDurs[0];
+          setSelectedDuration(preferred.key);
+        }
+
+        const finalPlans: Plan[] = [];
+        if (trialConf && trialConf.enabled !== false) {
+          finalPlans.push({
+            id: 'free_trial',
+            name: 'Free Trial',
+            slug: 'free',
+            description: `${trialConf.duration_days || 14}-day free trial to test ReviewAI.`,
+            display_order: 0,
+            is_trial: true,
+            monthly_qr_scans: trialConf.total_qr_quota ?? 100,
+            monthly_ai_generations: trialConf.total_ai_quota ?? 50,
+            max_qr_codes: trialConf.max_qr_codes ?? 1,
+            features: trialConf.features || {},
+          });
+        }
+        finalPlans.push(...mappedPaid);
+        setPlans(finalPlans);
       } catch (err: any) {
         console.error('Failed to fetch plans:', err);
         setError(err.response?.data?.message || 'Failed to load pricing plans');
@@ -111,28 +181,30 @@ export default function PricingPage() {
     fetchPlans();
   }, []);
 
-  const formatLimit = (limit: number) => {
-    if (limit === -1) return 'Unlimited';
-    return limit.toLocaleString();
-  };
-
-  const getPlanPrice = (plan: Plan) => {
-    if (plan.durations) {
-      const monthly = plan.durations['1_month']?.price_inr ?? 0;
-      const yearly = plan.durations['12_months']
-        ? Math.round(plan.durations['12_months'].price_inr / 12)
-        : Math.round(monthly * 0.8);
-      return { monthly, yearly };
+  const allFeatureItems = (() => {
+    const knownKeys = new Set<string>(STANDARD_FEATURES.map(f => f.key));
+    const items: Array<{ key: string; label: string; icon: React.ComponentType<{ className?: string }> }> = [...STANDARD_FEATURES];
+    for (const p of plans) {
+      for (const k of Object.keys(p.features || {})) {
+        if (k === 'ai_reviews' || knownKeys.has(k)) continue;
+        knownKeys.add(k);
+        items.push({
+          key: k,
+          label: k.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+          icon: Sparkles,
+        });
+      }
     }
-    const prices: Record<string, { monthly: number; yearly: number }> = {
-      free: { monthly: 0, yearly: 0 },
-      starter: { monthly: 499, yearly: 399 },
-      base: { monthly: 499, yearly: 399 },
-      pro: { monthly: 1499, yearly: 1199 },
-      unlimited: { monthly: 2999, yearly: 2399 },
-      enterprise: { monthly: 4999, yearly: 3999 },
-    };
-    return prices[plan.slug] || { monthly: 0, yearly: 0 };
+    return items;
+  })();
+
+  const getSelectedOffering = (plan: Plan): { key: string; offering: DurationOffering } | null => {
+    if (plan.is_trial || !plan.durations) return null;
+    if (plan.durations[selectedDuration] && plan.durations[selectedDuration].is_enabled !== false) {
+      return { key: selectedDuration, offering: plan.durations[selectedDuration] };
+    }
+    const firstEnabled = Object.entries(plan.durations).find(([, off]) => off && off.is_enabled !== false);
+    return firstEnabled ? { key: firstEnabled[0], offering: firstEnabled[1] } : null;
   };
 
   if (isLoading) {
@@ -190,33 +262,26 @@ export default function PricingPage() {
             No hidden fees. Cancel anytime.
           </p>
 
-          {/* Billing Toggle */}
-          <div className="inline-flex items-center gap-4 p-1 bg-secondary-100 dark:bg-secondary-800 rounded-lg">
-            <span className={cn('text-sm font-medium', billingPeriod === 'monthly' ? 'text-secondary-900 dark:text-white' : 'text-secondary-600 dark:text-secondary-300')}>
-              Monthly
-            </span>
-            <button
-              onClick={() => setBillingPeriod(billingPeriod === 'monthly' ? 'yearly' : 'monthly')}
-              className={cn(
-                'relative w-11 h-6 rounded-full transition-colors',
-                billingPeriod === 'yearly' ? 'bg-primary-600' : 'bg-secondary-300 dark:bg-secondary-600'
-              )}
-              role="switch"
-              aria-checked={billingPeriod === 'yearly'}
-              aria-label="Toggle annual billing"
-            >
-              <span
-                className={cn(
-                  'absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-md transition-transform',
-                  billingPeriod === 'yearly' ? 'translate-x-5' : 'translate-x-0.5'
-                )}
-              />
-            </button>
-            <span className={cn('text-sm font-medium', billingPeriod === 'yearly' ? 'text-secondary-900 dark:text-white' : 'text-secondary-600 dark:text-secondary-300')}>
-              Yearly
-              <Badge variant="secondary" className="ml-2 text-xs">Save 20%</Badge>
-            </span>
-          </div>
+          {/* Dynamic Duration Selector */}
+          {durationOptions.length > 0 && (
+            <div className="inline-flex flex-wrap items-center justify-center gap-1.5 p-1.5 bg-secondary-100 dark:bg-secondary-800 rounded-xl">
+              {durationOptions.map((dur) => (
+                <button
+                  key={dur.key}
+                  type="button"
+                  onClick={() => setSelectedDuration(dur.key)}
+                  className={cn(
+                    'px-4 py-1.5 rounded-lg text-sm font-medium transition-all',
+                    selectedDuration === dur.key
+                      ? 'bg-primary-600 text-white shadow-sm'
+                      : 'text-secondary-600 dark:text-secondary-300 hover:text-secondary-900 dark:hover:text-white'
+                  )}
+                >
+                  {dur.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -228,8 +293,9 @@ export default function PricingPage() {
               <PlanCard
                 key={plan.slug}
                 plan={plan}
-                billingPeriod={billingPeriod}
-                price={getPlanPrice(plan)}
+                selectedOffering={getSelectedOffering(plan)}
+                selectedDuration={selectedDuration}
+                featureItems={allFeatureItems}
                 isPopular={plan.slug === 'pro'}
               />
             ))}
@@ -255,23 +321,44 @@ export default function PricingPage() {
                 {/* QR Scans */}
                 <tr>
                   <td className="p-4 font-medium text-secondary-700 dark:text-secondary-300">Monthly QR Scans</td>
-                  {plans.map((plan) => (
-                    <td key={plan.slug} className="text-center p-4 text-secondary-900 dark:text-white font-mono">
-                      {formatLimit(plan.monthly_qr_scans)}
-                    </td>
-                  ))}
+                  {plans.map((plan) => {
+                    const sel = getSelectedOffering(plan);
+                    const limit = sel ? (sel.offering.monthly_qr_quota ?? sel.offering.monthly_qr_limit ?? -1) : plan.monthly_qr_scans;
+                    return (
+                      <td key={plan.slug} className="text-center p-4 text-secondary-900 dark:text-white font-mono">
+                        {formatLimit(limit)}
+                      </td>
+                    );
+                  })}
                 </tr>
                 {/* AI Generations */}
                 <tr>
                   <td className="p-4 font-medium text-secondary-700 dark:text-secondary-300">Monthly AI Generations</td>
-                  {plans.map((plan) => (
-                    <td key={plan.slug} className="text-center p-4 text-secondary-900 dark:text-white font-mono">
-                      {formatLimit(plan.monthly_ai_generations)}
-                    </td>
-                  ))}
+                  {plans.map((plan) => {
+                    const sel = getSelectedOffering(plan);
+                    const limit = sel ? (sel.offering.monthly_ai_quota ?? sel.offering.monthly_ai_limit ?? -1) : plan.monthly_ai_generations;
+                    return (
+                      <td key={plan.slug} className="text-center p-4 text-secondary-900 dark:text-white font-mono">
+                        {formatLimit(limit)}
+                      </td>
+                    );
+                  })}
+                </tr>
+                {/* Max QR Codes */}
+                <tr>
+                  <td className="p-4 font-medium text-secondary-700 dark:text-secondary-300">Max QR Codes</td>
+                  {plans.map((plan) => {
+                    const sel = getSelectedOffering(plan);
+                    const maxCodes = sel ? sel.offering.max_qr_codes : (plan.max_qr_codes ?? 1);
+                    return (
+                      <td key={plan.slug} className="text-center p-4 text-secondary-900 dark:text-white font-mono">
+                        {formatLimit(maxCodes)}
+                      </td>
+                    );
+                  })}
                 </tr>
                 {/* Features */}
-                {FEATURES_LIST.map((feature) => (
+                {allFeatureItems.map((feature) => (
                   <tr key={feature.key}>
                     <td className="p-4 flex items-center gap-2 text-secondary-700 dark:text-secondary-300">
                       <feature.icon className="h-4 w-4 text-secondary-400" />
@@ -279,7 +366,7 @@ export default function PricingPage() {
                     </td>
                     {plans.map((plan) => (
                       <td key={plan.slug} className="text-center p-4">
-                        {plan.features[feature.key as keyof typeof plan.features] ? (
+                        {plan.features?.[feature.key] ? (
                           <Check className="h-5 w-5 text-green-500 mx-auto" />
                         ) : (
                           <X className="h-5 w-5 text-secondary-300 dark:text-secondary-600 mx-auto" />
@@ -329,15 +416,30 @@ export default function PricingPage() {
   );
 }
 
-function PlanCard({ plan, billingPeriod, price, isPopular }: {
+function PlanCard({
+  plan,
+  selectedOffering,
+  selectedDuration,
+  featureItems,
+  isPopular,
+}: {
   plan: Plan;
-  billingPeriod: 'monthly' | 'yearly';
-  price: { monthly: number; yearly: number };
+  selectedOffering: { key: string; offering: DurationOffering } | null;
+  selectedDuration: string;
+  featureItems: Array<{ key: string; label: string; icon: React.ComponentType<{ className?: string }> }>;
   isPopular: boolean;
 }) {
-  const currentPrice = billingPeriod === 'yearly' ? price.yearly : price.monthly;
-  const periodLabel = billingPeriod === 'yearly' ? '/year' : '/month';
-  const isFree = plan.slug === 'free';
+  const isFree = Boolean(plan.is_trial || plan.slug === 'free');
+  const off = selectedOffering?.offering;
+  const currentPrice = off?.price_inr ?? 0;
+  const isLifetime = Boolean(off?.is_lifetime || selectedOffering?.key === 'lifetime' || off?.duration_months === 0);
+  const periodLabel = off
+    ? (isLifetime ? '/ Lifetime' : `/ ${getDurationLabel(selectedOffering!.key, off)}`)
+    : '/ month';
+  const qrLimit = off ? (off.monthly_qr_quota ?? off.monthly_qr_limit ?? -1) : plan.monthly_qr_scans;
+  const aiLimit = off ? (off.monthly_ai_quota ?? off.monthly_ai_limit ?? -1) : plan.monthly_ai_generations;
+  const maxQrCodes = off ? off.max_qr_codes : (plan.max_qr_codes ?? 1);
+  const isFallbackDuration = Boolean(selectedOffering && selectedOffering.key !== selectedDuration);
 
   return (
     <Card
@@ -362,50 +464,66 @@ function PlanCard({ plan, billingPeriod, price, isPopular }: {
           })()}
           <CardTitle className="text-xl capitalize">{plan.name}</CardTitle>
         </div>
+        {plan.description && (
+          <p className="text-xs text-center text-secondary-500 dark:text-secondary-400 mb-2 min-h-[32px]">
+            {plan.description}
+          </p>
+        )}
         <div className="flex items-baseline justify-center gap-1">
           <span className="text-4xl font-bold text-secondary-900 dark:text-white">
             {isFree ? 'Free' : formatCurrency(currentPrice)}
           </span>
           {!isFree && (
-            <span className="text-secondary-500 dark:text-secondary-400">{periodLabel}</span>
+            <span className="text-secondary-500 dark:text-secondary-400 text-sm">{periodLabel}</span>
           )}
         </div>
-        {!isFree && billingPeriod === 'yearly' && (
-          <p className="text-center text-sm text-green-600 dark:text-green-400 mt-1">
-            Billed {formatCurrency(price.yearly * 12)}/year
+        {!isFree && isLifetime && (
+          <p className="text-center text-xs text-amber-600 dark:text-amber-400 mt-1 font-medium">
+            No fixed expiry • Monthly limits reset automatically
+          </p>
+        )}
+        {!isFree && isFallbackDuration && off && (
+          <p className="text-center text-xs text-primary-600 dark:text-primary-400 mt-1">
+            Available as {getDurationLabel(selectedOffering!.key, off)}
           </p>
         )}
       </CardHeader>
 
-      <CardContent className="flex-1 space-y-4">
+      <CardContent className="flex-1 flex flex-col space-y-4 pt-4">
         {/* Limits */}
-        <div className="space-y-3 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg">
+        <div className="space-y-2.5 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg">
           <div className="flex items-center justify-between text-sm">
             <span className="text-secondary-600 dark:text-secondary-300">QR Scans/month</span>
             <span className="font-medium text-secondary-900 dark:text-white font-mono">
-              {formatLimit(plan.monthly_qr_scans)}
+              {formatLimit(qrLimit)}
             </span>
           </div>
           <div className="flex items-center justify-between text-sm">
             <span className="text-secondary-600 dark:text-secondary-300">AI Generations/month</span>
             <span className="font-medium text-secondary-900 dark:text-white font-mono">
-              {formatLimit(plan.monthly_ai_generations)}
+              {formatLimit(aiLimit)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-secondary-600 dark:text-secondary-300">Max QR Codes</span>
+            <span className="font-medium text-secondary-900 dark:text-white font-mono">
+              {formatLimit(maxQrCodes)}
             </span>
           </div>
         </div>
 
         {/* Features */}
-        <ul className="space-y-3">
-          {FEATURES_LIST.map((feature) => (
+        <ul className="space-y-3 flex-1">
+          {featureItems.map((feature) => (
             <li key={feature.key} className="flex items-center gap-3 text-sm">
-              {plan.features[feature.key as keyof typeof plan.features] ? (
+              {plan.features?.[feature.key] ? (
                 <Check className="h-5 w-5 text-green-500 flex-shrink-0" />
               ) : (
                 <X className="h-5 w-5 text-secondary-400 dark:text-secondary-500 flex-shrink-0" />
               )}
               <span className={cn(
                 'flex-1 text-left',
-                plan.features[feature.key as keyof typeof plan.features]
+                plan.features?.[feature.key]
                   ? 'text-secondary-700 dark:text-secondary-300'
                   : 'text-secondary-600 dark:text-secondary-400'
               )}>
@@ -416,9 +534,12 @@ function PlanCard({ plan, billingPeriod, price, isPopular }: {
         </ul>
 
         {/* CTA Button */}
-        <Link href={isFree ? '/register' : `/dashboard/settings?tab=subscription&upgrade=true&plan=${plan.slug}`}>
+        <Link
+          href={isFree ? '/register' : `/dashboard/billing?plan=${plan.slug}&duration=${selectedOffering?.key || selectedDuration}`}
+          className="mt-auto pt-2"
+        >
           <Button
-            className={cn('w-full mt-auto', isPopular ? 'bg-primary-600 hover:bg-primary-700' : 'bg-primary-600 hover:bg-primary-700', isFree && 'bg-secondary-100 dark:bg-secondary-800 text-secondary-900 dark:text-white hover:bg-secondary-200 dark:hover:bg-secondary-700')}
+            className={cn('w-full', isPopular ? 'bg-primary-600 hover:bg-primary-700' : 'bg-primary-600 hover:bg-primary-700', isFree && 'bg-secondary-100 dark:bg-secondary-800 text-secondary-900 dark:text-white hover:bg-secondary-200 dark:hover:bg-secondary-700')}
           >
             {isFree ? 'Get Started Free' : 'Upgrade Now'}
           </Button>

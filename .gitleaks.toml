@@ -1,0 +1,15 @@
+title = "ReviewAI Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic privacy-sanitization test fixtures in daily_health.test.ts"
+condition = "AND"
+paths = ['''^apps/backend/src/modules/admin/__tests__/daily_health\.test\.ts$''']
+regexTarget = "match"
+regexes = [
+  '''sk-abc123456789''',
+  '''abcdef1234567890abcdef1234567890''',
+  '''eyJhbGciOiJIUzI1NiJ9\.secret''',
+]

@@ -29,6 +29,8 @@ export interface RazorpayOrderDetails {
   plan_id: string;
   plan_name: string;
   duration_months: number;
+  duration_key?: string;
+  is_lifetime?: boolean;
   plan_version_id: string;
   price_inr: number;
   created_at: string;
@@ -37,7 +39,9 @@ export interface RazorpayOrderDetails {
 export interface PaymentVerificationParams {
   business_id: string;
   plan_id?: string;
-  duration_months?: 1 | 6 | 12;
+  duration_months?: number;
+  duration_key?: string;
+  is_lifetime?: boolean;
   plan_version_id?: string;
   razorpay_order_id: string;
   razorpay_payment_id: string;
@@ -57,6 +61,8 @@ export interface PaymentHistoryRecord {
   plan_name: string;
   plan_version_id: string;
   duration_months: number;
+  duration_key?: string;
+  is_lifetime?: boolean;
   amount_inr: number;
   amount_cents: number;
   currency: string;
@@ -109,7 +115,8 @@ export class RazorpayService {
     businessId: string,
     planId: string,
     durationMonths: number,
-    planVersionId?: string
+    planVersionId?: string,
+    durationKey?: string
   ): Promise<RazorpayOrderDetails | null> {
     const PENDING_ORDER_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
     const now = Date.now();
@@ -117,10 +124,13 @@ export class RazorpayService {
     // 1. Check in-memory order cache
     const cachedOrders = Array.from(this.orderCache.values());
     for (const order of cachedOrders) {
+      const sameDuration = durationKey && order.duration_key
+        ? order.duration_key === durationKey
+        : order.duration_months === durationMonths;
       if (
         order.business_id === businessId &&
         order.plan_id === planId &&
-        order.duration_months === durationMonths &&
+        sameDuration &&
         (!planVersionId || order.plan_version_id === planVersionId)
       ) {
         const orderTime = new Date(order.created_at).getTime();
@@ -142,14 +152,19 @@ export class RazorpayService {
         ? settings.limits.payment_history
         : [];
 
-      const match = history.find((p) =>
-        p.business_id === businessId &&
-        p.plan_id === planId &&
-        p.duration_months === durationMonths &&
-        p.status === 'PENDING' &&
-        (!planVersionId || p.plan_version_id === planVersionId) &&
-        (now - new Date(p.created_at).getTime() < PENDING_ORDER_WINDOW_MS)
-      );
+      const match = history.find((p) => {
+        const sameDuration = durationKey && p.duration_key
+          ? p.duration_key === durationKey
+          : p.duration_months === durationMonths;
+        return (
+          p.business_id === businessId &&
+          p.plan_id === planId &&
+          sameDuration &&
+          p.status === 'PENDING' &&
+          (!planVersionId || p.plan_version_id === planVersionId) &&
+          (now - new Date(p.created_at).getTime() < PENDING_ORDER_WINDOW_MS)
+        );
+      });
 
       if (match) {
         const details: RazorpayOrderDetails = {
@@ -161,6 +176,8 @@ export class RazorpayService {
           plan_id: match.plan_id,
           plan_name: match.plan_name,
           duration_months: match.duration_months,
+          duration_key: match.duration_key,
+          is_lifetime: match.is_lifetime,
           plan_version_id: match.plan_version_id,
           price_inr: match.amount_inr,
           created_at: match.created_at,
@@ -187,6 +204,8 @@ export class RazorpayService {
     plan_name: string;
     plan_version_id: string;
     duration_months: number;
+    duration_key?: string;
+    is_lifetime?: boolean;
     amount_inr: number;
     amount_cents: number;
     currency: string;
@@ -266,7 +285,7 @@ export class RazorpayService {
       logger.warn({ err: err?.message }, 'Error looking up order in database');
     }
 
-    if (cached) {
+      if (cached) {
       return {
         id: `cached_${orderId}`,
         user_id: '',
@@ -275,6 +294,8 @@ export class RazorpayService {
         plan_name: cached.plan_name,
         plan_version_id: cached.plan_version_id,
         duration_months: cached.duration_months,
+        duration_key: cached.duration_key,
+        is_lifetime: cached.is_lifetime,
         amount_inr: cached.price_inr,
         amount_cents: cached.amount,
         currency: cached.currency,
@@ -344,6 +365,8 @@ export class RazorpayService {
     businessId: string;
     planId: string;
     durationMonths: number;
+    durationKey?: string;
+    isLifetime?: boolean;
     planVersionId?: string;
     userId: string;
     userEmail?: string;
@@ -359,11 +382,6 @@ export class RazorpayService {
 
     if (bizError || !business) {
       throw new NotFoundError('Business not found');
-    }
-
-    // Validate duration is supported: 1, 6, or 12 months
-    if (![1, 6, 12].includes(durationMonths)) {
-      throw new ValidationError('Invalid duration. Supported durations are 1, 6, or 12 months.');
     }
 
     // Authoritative lookup from Admin plan catalog
@@ -401,11 +419,22 @@ export class RazorpayService {
       throw new ValidationError(`No active purchase version found for plan '${plan.name}'.`);
     }
 
-    const durationKey = `${durationMonths}_month${durationMonths > 1 ? 's' : ''}` as '1_month' | '6_months' | '12_months';
-    const offering = targetVersion.durations?.[durationKey];
-    if (!offering || typeof offering.price_inr !== 'number' || offering.price_inr < 0) {
-      throw new ValidationError(`Duration offering '${durationMonths} months' not available for plan '${plan.name}'.`);
+    const resolvedDuration = planConfigService.resolveDurationOffering(
+      targetVersion.durations,
+      durationMonths,
+      params.durationKey,
+      params.isLifetime
+    );
+    const offering = resolvedDuration?.offering;
+    if (!offering || offering.is_enabled === false || typeof offering.price_inr !== 'number' || offering.price_inr < 0) {
+      throw new ValidationError(
+        `Duration offering '${params.durationKey || (params.isLifetime ? 'lifetime' : `${durationMonths} months`)}' is not available for plan '${plan.name}'.`
+      );
     }
+
+    const resolvedMonths = offering.is_lifetime ? 0 : offering.duration_months;
+    const resolvedDurationKey = resolvedDuration!.key;
+    const resolvedIsLifetime = Boolean(offering.is_lifetime);
 
     // Authoritative price calculation (in INR and paise)
     const authoritativePriceInr = Number(offering.price_inr);
@@ -416,12 +445,13 @@ export class RazorpayService {
     const existingPending = await this.findRecentPendingOrder(
       businessId,
       planId,
-      durationMonths,
-      resolvedVersionId
+      resolvedMonths,
+      resolvedVersionId,
+      resolvedDurationKey
     );
     if (existingPending) {
       logger.info(
-        { orderId: existingPending.order_id, businessId, planId, durationMonths },
+        { orderId: existingPending.order_id, businessId, planId, durationMonths: resolvedMonths, durationKey: resolvedDurationKey },
         'Reusing recent pending Razorpay order to prevent duplicate creation'
       );
       return existingPending;
@@ -444,7 +474,9 @@ export class RazorpayService {
             user_id: userId,
             plan_id: planId,
             plan_name: plan.name,
-            duration_months: String(durationMonths),
+            duration_months: String(resolvedMonths),
+            duration_key: resolvedDurationKey,
+            is_lifetime: String(resolvedIsLifetime),
             plan_version_id: resolvedVersionId,
             price_inr: String(authoritativePriceInr),
           },
@@ -482,7 +514,9 @@ export class RazorpayService {
       business_id: businessId,
       plan_id: planId,
       plan_name: plan.name,
-      duration_months: durationMonths,
+      duration_months: resolvedMonths,
+      duration_key: resolvedDurationKey,
+      is_lifetime: resolvedIsLifetime,
       plan_version_id: resolvedVersionId,
       price_inr: authoritativePriceInr,
       created_at: new Date().toISOString(),
@@ -500,7 +534,9 @@ export class RazorpayService {
       plan_id: planId,
       plan_name: plan.name,
       plan_version_id: resolvedVersionId,
-      duration_months: durationMonths,
+      duration_months: resolvedMonths,
+      duration_key: resolvedDurationKey,
+      is_lifetime: resolvedIsLifetime,
       amount_inr: authoritativePriceInr,
       amount_cents: amountInPaise,
       currency: 'INR',
@@ -508,8 +544,8 @@ export class RazorpayService {
     });
 
     logger.info(
-      { orderId, businessId, planId, durationMonths, amountInPaise },
-      'Razorpay test mode order created and pending record saved'
+      { orderId, businessId, planId, durationMonths: resolvedMonths, durationKey: resolvedDurationKey, amountInPaise },
+      'Razorpay order created and pending record saved'
     );
 
     return orderDetails;
@@ -616,13 +652,17 @@ export class RazorpayService {
 
     // 5. Verify plan, duration, and version match original pending order
     const resolvedPlanId = pendingOrder.plan_id || plan_id;
-    const resolvedDuration = (pendingOrder.duration_months || duration_months) as 1 | 6 | 12;
+    const resolvedDuration = pendingOrder.duration_months !== undefined && pendingOrder.duration_months !== null
+      ? pendingOrder.duration_months
+      : (duration_months ?? 1);
+    const resolvedDurationKey = pendingOrder.duration_key || params.duration_key;
+    const resolvedIsLifetime = pendingOrder.is_lifetime ?? params.is_lifetime;
     const resolvedVersionId = pendingOrder.plan_version_id || params.plan_version_id;
 
     if (plan_id && pendingOrder.plan_id && plan_id !== pendingOrder.plan_id) {
       throw new ValidationError('Payment plan does not match original order plan.');
     }
-    if (duration_months && pendingOrder.duration_months && Number(duration_months) !== Number(pendingOrder.duration_months)) {
+    if (duration_months !== undefined && pendingOrder.duration_months !== undefined && Number(duration_months) !== Number(pendingOrder.duration_months)) {
       throw new ValidationError('Payment duration does not match original order duration.');
     }
     if (params.plan_version_id && pendingOrder.plan_version_id && params.plan_version_id !== pendingOrder.plan_version_id) {
@@ -653,6 +693,8 @@ export class RazorpayService {
       businessName: pendingOrder.business_name,
       planId: resolvedPlanId || 'base',
       durationMonths: resolvedDuration,
+      durationKey: resolvedDurationKey,
+      isLifetime: resolvedIsLifetime,
       planVersionId: resolvedVersionId,
       amountInr: pendingOrder.amount_inr,
       amountCents: pendingOrder.amount_cents,
@@ -675,7 +717,9 @@ export class RazorpayService {
     userEmail?: string;
     businessName?: string;
     planId: string;
-    durationMonths: 1 | 6 | 12;
+    durationMonths: number;
+    durationKey?: string;
+    isLifetime?: boolean;
     planVersionId?: string;
     amountInr: number;
     amountCents: number;
@@ -754,7 +798,6 @@ export class RazorpayService {
       }
 
       // Fetch authoritative plan config for exact purchased version
-      const durationKey = `${params.durationMonths}_month${params.durationMonths > 1 ? 's' : ''}` as '1_month' | '6_months' | '12_months';
       const allPlans = await planConfigService.getPlans(true);
       const plan = allPlans.find((p) => p.id === params.planId);
       if (!plan) {
@@ -767,12 +810,21 @@ export class RazorpayService {
         plan.versions?.find((v) => v.status === 'active') ||
         plan.versions?.[0];
 
-      const offering = targetVersion?.durations?.[durationKey];
+      const resolvedDuration = planConfigService.resolveDurationOffering(
+        targetVersion?.durations,
+        params.durationMonths,
+        params.durationKey,
+        params.isLifetime
+      );
+      const offering = resolvedDuration?.offering;
       if (!offering) {
-        throw new ValidationError(`Duration '${params.durationMonths}' not supported for plan '${params.planId}'.`);
+        throw new ValidationError(`Duration '${params.durationKey || params.durationMonths}' not supported for plan '${params.planId}'.`);
       }
 
-      const authoritativePriceInr = params.amountInr || Number(offering.price_inr);
+      const resolvedMonths = offering.is_lifetime ? 0 : offering.duration_months;
+      const resolvedDurationKey = resolvedDuration!.key;
+      const resolvedIsLifetime = Boolean(offering.is_lifetime);
+      const authoritativePriceInr = params.amountInr ?? Number(offering.price_inr);
       const monthlyQr = Number(offering.monthly_qr_quota ?? offering.allocated_qr_quota ?? 200);
       const monthlyAi = Number(offering.monthly_ai_quota ?? offering.allocated_ai_quota ?? 100);
       const resolvedVersionId = params.planVersionId || `${plan.id}_v${targetVersion?.version_number || 1}`;
@@ -784,7 +836,9 @@ export class RazorpayService {
         businessId: params.businessId,
         ownerId: params.userId,
         planId: params.planId,
-        durationMonths: params.durationMonths,
+        durationMonths: resolvedMonths,
+        durationKey: resolvedDurationKey,
+        isLifetime: resolvedIsLifetime,
         versionNumber: (targetVersion as any)?.version_number || (plan as any)?.version_number || 1,
         planVersionId: resolvedVersionId,
         price: authoritativePriceInr,
@@ -808,7 +862,9 @@ export class RazorpayService {
         plan_id: params.planId,
         plan_name: plan.name,
         plan_version_id: resolvedVersionId,
-        duration_months: params.durationMonths,
+        duration_months: resolvedMonths,
+        duration_key: resolvedDurationKey,
+        is_lifetime: resolvedIsLifetime,
         amount_inr: authoritativePriceInr,
         amount_cents: params.amountCents || authoritativePriceInr * 100,
         currency: params.currency || 'INR',
@@ -1019,7 +1075,9 @@ export class RazorpayService {
         userEmail: internalOrder.user_email,
         businessName: internalOrder.business_name,
         planId: internalOrder.plan_id,
-        durationMonths: (internalOrder.duration_months || 6) as 1 | 6 | 12,
+        durationMonths: internalOrder.duration_months !== undefined && internalOrder.duration_months !== null ? internalOrder.duration_months : 6,
+        durationKey: internalOrder.duration_key,
+        isLifetime: internalOrder.is_lifetime,
         planVersionId: internalOrder.plan_version_id,
         amountInr: internalOrder.amount_inr,
         amountCents: internalOrder.amount_cents,
@@ -1112,7 +1170,9 @@ export class RazorpayService {
           amount_paid_cents: record.amount_cents,
           currency: record.currency || 'INR',
           period_start: new Date().toISOString(),
-          period_end: new Date(Date.now() + record.duration_months * 30 * 86400000).toISOString(),
+          period_end: (record.is_lifetime || record.duration_months === 0)
+            ? '9999-12-31T23:59:59.000Z'
+            : new Date(Date.now() + record.duration_months * 30 * 86400000).toISOString(),
           due_date: null,
           paid_at: record.created_at,
           invoice_pdf_url: null,

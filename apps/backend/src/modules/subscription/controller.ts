@@ -417,16 +417,18 @@ export class SubscriptionController {
       const qrLimit = entitlement.monthly_qr_quota;
       const qrUsed = entitlement.current_month_qr_used;
       const qrRemaining = entitlement.current_month_qr_remaining;
-      const qrPercentage = qrLimit > 0 ? Math.min(100, Math.round((qrUsed / qrLimit) * 100)) : 0;
+      const qrPercentage = qrLimit === -1 ? 0 : (qrLimit > 0 ? Math.min(100, Math.round((qrUsed / qrLimit) * 100)) : (qrUsed > 0 ? 100 : 0));
 
       const aiLimit = entitlement.monthly_ai_quota;
       const aiUsed = entitlement.current_month_ai_used;
       const aiRemaining = entitlement.current_month_ai_remaining;
-      const aiPercentage = aiLimit > 0 ? Math.min(100, Math.round((aiUsed / aiLimit) * 100)) : 0;
+      const aiPercentage = aiLimit === -1 ? 0 : (aiLimit > 0 ? Math.min(100, Math.round((aiUsed / aiLimit) * 100)) : (aiUsed > 0 ? 100 : 0));
 
-      const durationStr = entitlement.duration_months > 0 
-        ? `${entitlement.duration_months} Months` 
-        : `${entitlement.duration_days || 14} Days`;
+      const durationStr = entitlement.is_lifetime
+        ? (entitlement.duration_label || 'Lifetime Access')
+        : (entitlement.duration_months > 0
+            ? `${entitlement.duration_months} ${entitlement.duration_months === 1 ? 'Month' : 'Months'}`
+            : `${entitlement.duration_days || 14} Days`);
 
       const displayStatus = this.deriveDisplayStatus(entitlement);
       const exhaustionMessage = this.deriveExhaustionMessage(entitlement);
@@ -440,6 +442,9 @@ export class SubscriptionController {
           duration: durationStr,
           duration_months: entitlement.duration_months,
           duration_days: entitlement.duration_days,
+          duration_key: entitlement.duration_key,
+          duration_label: durationStr,
+          is_lifetime: Boolean(entitlement.is_lifetime),
           price_inr: entitlement.price_inr,
           monthly_qr_scans: qrLimit,
           monthly_ai_generations: aiLimit,
@@ -454,10 +459,11 @@ export class SubscriptionController {
         display_status: displayStatus,
         raw_status: entitlement.status,
         is_trial: entitlement.is_trial,
+        is_lifetime: Boolean(entitlement.is_lifetime),
         start_date: entitlement.start_date,
         end_date: entitlement.end_date,
-        expiry_date: entitlement.end_date,
-        current_period_end: entitlement.current_period_end,
+        expiry_date: entitlement.is_lifetime ? null : entitlement.end_date,
+        current_period_end: entitlement.end_date,
         current_period_start: entitlement.current_period_start,
         next_monthly_reset: entitlement.next_monthly_reset,
         current_period_index: entitlement.current_period_index,
@@ -468,6 +474,8 @@ export class SubscriptionController {
         duration: durationStr,
         duration_months: entitlement.duration_months,
         duration_days: entitlement.duration_days,
+        duration_key: entitlement.duration_key,
+        duration_label: durationStr,
         max_qr_codes: entitlement.max_qr_codes,
         monthly_qr_limit: qrLimit,
         monthly_ai_limit: aiLimit,
@@ -585,9 +593,11 @@ export class SubscriptionController {
       }
 
       const entitlement = await entitlementService.getBusinessEntitlement(targetBusinessId);
-      const durationStr = entitlement.duration_months > 0 
-        ? `${entitlement.duration_months} Months` 
-        : `${entitlement.duration_days || 14} Days`;
+      const durationStr = entitlement.is_lifetime
+        ? (entitlement.duration_label || 'Lifetime Access')
+        : (entitlement.duration_months > 0
+            ? `${entitlement.duration_months} ${entitlement.duration_months === 1 ? 'Month' : 'Months'}`
+            : `${entitlement.duration_days || 14} Days`);
 
       const displayStatus = this.deriveDisplayStatus(entitlement);
       const exhaustionMessage = this.deriveExhaustionMessage(entitlement);
@@ -598,6 +608,9 @@ export class SubscriptionController {
         plan_version_id: entitlement.plan_version_id,
         duration: durationStr,
         duration_months: entitlement.duration_months,
+        duration_key: entitlement.duration_key,
+        duration_label: durationStr,
+        is_lifetime: Boolean(entitlement.is_lifetime),
         status: displayStatus,
         display_status: displayStatus,
         raw_status: entitlement.status,
@@ -609,7 +622,7 @@ export class SubscriptionController {
         is_ai_allowed: entitlement.is_ai_allowed,
         start_date: entitlement.start_date,
         end_date: entitlement.end_date,
-        expiry_date: entitlement.end_date,
+        expiry_date: entitlement.is_lifetime ? null : entitlement.end_date,
         days_remaining: entitlement.days_remaining,
         price_paid: entitlement.price_inr,
         total_qr_quota: entitlement.total_qr_quota,
@@ -674,6 +687,9 @@ export class SubscriptionController {
           plan_name: meta.plan_name || r.requested_plan,
           plan_version_id: meta.plan_version_id,
           duration_months: meta.duration_months,
+          duration_key: meta.duration_key,
+          duration_label: meta.duration_label,
+          is_lifetime: Boolean(meta.is_lifetime),
           price_inr: meta.price_inr,
           total_qr_quota: meta.allocated_qr_quota,
           total_ai_quota: meta.allocated_ai_quota,
@@ -749,7 +765,7 @@ export class SubscriptionController {
       };
       const canonicalPlanId = planAliasMap[rawPlanId] || rawPlanId;
 
-      const allPlans = await planConfigService.getPlans();
+      const allPlans = await planConfigService.getPlans(true);
       const planDef = allPlans.find(p => p.id === canonicalPlanId);
       if (!planDef) {
         throw new ValidationError(`Selected plan '${rawPlanId}' is invalid or not available`);
@@ -759,13 +775,7 @@ export class SubscriptionController {
         throw new ValidationError(`Plan '${planDef.name}' is currently inactive and not accepting new activations`);
       }
 
-      // 5. Validate duration (must be 1, 6, or 12 months)
-      const durationMonths = Number(req.body.duration_months);
-      if (![1, 6, 12].includes(durationMonths)) {
-        throw new ValidationError('Invalid plan duration. Supported durations are 1, 6, or 12 months');
-      }
-
-      // 6. Authoritatively resolve the currently ACTIVE plan version
+      // 5. Authoritatively resolve the currently ACTIVE plan version
       const activeVersion = 
         planDef.versions?.find(v => v.status === 'active') || 
         planDef.versions?.find(v => v.status !== 'archived') || 
@@ -777,12 +787,19 @@ export class SubscriptionController {
       // Always enforce the currently active version for new activation requests
       const targetVersion = activeVersion;
 
-      // 7. Calculate authoritative duration offerings directly from Admin config
-      const durationKey = `${durationMonths}_months` as '1_month' | '6_months' | '12_months';
-      const durationOffering = targetVersion.durations?.[durationKey];
-      if (!durationOffering) {
-        throw new ValidationError(`Duration of ${durationMonths} months is not configured for this plan`);
+      // 6. Validate and resolve configurable duration offering (supports custom months & lifetime)
+      const requestedMonths = req.body.duration_months !== undefined ? Number(req.body.duration_months) : undefined;
+      const resolvedDuration = planConfigService.resolveDurationOffering(
+        targetVersion.durations,
+        requestedMonths,
+        req.body.duration_key,
+        Boolean(req.body.is_lifetime)
+      );
+      const durationOffering = resolvedDuration?.offering;
+      if (!durationOffering || durationOffering.is_enabled === false) {
+        throw new ValidationError(`Selected duration offering is not configured or is disabled for '${planDef.name}'`);
       }
+      const durationMonths = durationOffering.is_lifetime ? 0 : durationOffering.duration_months;
 
       const authoritativePrice = Number(durationOffering.price_inr);
       const authoritativeQrQuota = Number(durationOffering.monthly_qr_quota ?? durationOffering.monthly_qr_limit ?? durationOffering.allocated_qr_quota);
@@ -846,6 +863,9 @@ export class SubscriptionController {
         plan_version_id: authoritativePlanVersionId,
         plan_version_number: targetVersion.version_number,
         duration_months: durationMonths,
+        duration_key: resolvedDuration!.key,
+        duration_label: durationOffering.label || (durationOffering.is_lifetime ? 'Lifetime Access' : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`),
+        is_lifetime: Boolean(durationOffering.is_lifetime),
         price_inr: authoritativePrice,
         monthly_qr_limit: authoritativeQrQuota,
         monthly_ai_limit: authoritativeAiQuota,
@@ -894,6 +914,9 @@ export class SubscriptionController {
         plan_name: authoritativePlanName,
         plan_version_id: authoritativePlanVersionId,
         duration_months: durationMonths,
+        duration_key: resolvedDuration!.key,
+        duration_label: durationOffering.label || (durationOffering.is_lifetime ? 'Lifetime Access' : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`),
+        is_lifetime: Boolean(durationOffering.is_lifetime),
         price_inr: authoritativePrice,
         allocated_qr_quota: authoritativeQrQuota,
         allocated_ai_quota: authoritativeAiQuota,
@@ -917,7 +940,7 @@ export class SubscriptionController {
         throw new AuthorizationError('Authentication required');
       }
 
-      const { plan_id, duration_months, plan_version_id } = req.body;
+      const { plan_id, duration_months, duration_key, is_lifetime, plan_version_id } = req.body;
       let targetBusinessId = req.body.business_id;
 
       if (!targetBusinessId) {
@@ -934,8 +957,8 @@ export class SubscriptionController {
         }
       }
 
-      if (!targetBusinessId || !plan_id || !duration_months) {
-        throw new ValidationError('business_id, plan_id, and duration_months are required');
+      if (!targetBusinessId || !plan_id || (duration_months === undefined && !duration_key && !is_lifetime)) {
+        throw new ValidationError('business_id, plan_id, and duration_months (or duration_key) are required');
       }
 
       // Verify business access (rejects unauthorized access or tampering)
@@ -945,7 +968,9 @@ export class SubscriptionController {
       const order = await razorpayService.createOrder({
         businessId: targetBusinessId,
         planId: plan_id,
-        durationMonths: Number(duration_months),
+        durationMonths: duration_months !== undefined ? Number(duration_months) : (is_lifetime || duration_key === 'lifetime' ? 0 : 1),
+        durationKey: duration_key,
+        isLifetime: Boolean(is_lifetime || duration_key === 'lifetime' || Number(duration_months) === 0),
         planVersionId: plan_version_id,
         userId: user.sub,
         userEmail: user.email,
@@ -960,6 +985,8 @@ export class SubscriptionController {
         plan_id: order.plan_id,
         plan_name: order.plan_name,
         duration_months: order.duration_months,
+        duration_key: order.duration_key,
+        is_lifetime: order.is_lifetime,
         plan_version_id: order.plan_version_id,
         price_inr: order.price_inr,
         created_at: order.created_at,
@@ -996,6 +1023,8 @@ export class SubscriptionController {
       const {
         plan_id,
         duration_months,
+        duration_key,
+        is_lifetime,
         plan_version_id,
         razorpay_order_id,
         razorpay_payment_id,
@@ -1028,7 +1057,9 @@ export class SubscriptionController {
       const result = await razorpayService.verifyPayment({
         business_id: targetBusinessId,
         plan_id,
-        duration_months: duration_months ? Number(duration_months) as 1 | 6 | 12 : undefined,
+        duration_months: duration_months !== undefined ? Number(duration_months) : undefined,
+        duration_key,
+        is_lifetime: is_lifetime !== undefined ? Boolean(is_lifetime) : undefined,
         plan_version_id,
         razorpay_order_id,
         razorpay_payment_id,

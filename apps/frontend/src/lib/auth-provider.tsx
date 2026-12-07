@@ -2,9 +2,11 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { api } from '@/lib/api-client';
+import { api, getApiBaseUrl } from '@/lib/api-client';
 import { onboardingTracker } from '@/lib/onboarding-tracker';
+import { clearSubscriptionStatusCache } from '@/lib/subscription-status-cache';
 import { safeLocalStorage } from '@/lib/storage';
+import { bumpAuthEpoch, refreshSessionTokens, TOKENS_UPDATED_EVENT } from '@/lib/refresh-coordinator';
 import type { User } from '@reviewai/types';
 
 interface AuthTokens {
@@ -83,13 +85,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const isExpired = expiresAt > 0 && Date.now() >= expiresAt;
 
           if (isExpired && parsedTokens.refresh_token) {
-            // Try to refresh tokens
+            // Try to refresh tokens through the unified cross-tab coordinator
             try {
-              const response = await api.post('/auth/refresh', {
-                refresh_token: parsedTokens.refresh_token,
-              }) as { success: boolean; data: AuthTokens };
-              const newTokens = response.data;
-              safeLocalStorage.setItem('auth_tokens', JSON.stringify(newTokens));
+              const newTokens = await refreshSessionTokens(getApiBaseUrl()) as AuthTokens;
               setTokens(newTokens);
               setUser(parsedUser);
             } catch {
@@ -117,6 +115,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     initAuth();
   }, []);
 
+  // Keep React auth state synchronized across tabs and in-tab token refreshes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleTokensUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<AuthTokens>).detail;
+      if (detail?.access_token) {
+        setTokens(detail);
+      }
+    };
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'auth_tokens' || e.key === 'auth_user' || e.key === 'reviewai_auth_epoch') {
+        try {
+          const nextTokens = safeLocalStorage.getItem('auth_tokens');
+          const nextUser = safeLocalStorage.getItem('auth_user');
+          if (!nextTokens || !nextUser) {
+            onboardingTracker.clearCache();
+            clearSubscriptionStatusCache();
+            setTokens(null);
+            setUser(null);
+          } else {
+            const parsedUser = JSON.parse(nextUser);
+            setTokens(JSON.parse(nextTokens));
+            setUser((prev) => {
+              if (prev?.id && parsedUser?.id && prev.id !== parsedUser.id) {
+                onboardingTracker.clearCache();
+                clearSubscriptionStatusCache();
+              }
+              return parsedUser;
+            });
+          }
+        } catch {
+          setTokens(null);
+          setUser(null);
+        }
+      }
+    };
+    window.addEventListener(TOKENS_UPDATED_EVENT, handleTokensUpdated);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener(TOKENS_UPDATED_EVENT, handleTokensUpdated);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, []);
+
   // Listen for route changes to check onboarding
   useEffect(() => {
     const handleRouteChange = () => {
@@ -132,10 +174,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user, isLoading]);
 
   const clearAuth = () => {
+    bumpAuthEpoch();
     try {
       safeLocalStorage.removeItem('auth_tokens');
       safeLocalStorage.removeItem('auth_user');
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('reviewai_onboarding_completed_user');
+      }
     } catch {}
+    onboardingTracker.clearCache();
+    clearSubscriptionStatusCache();
     setTokens(null);
     setUser(null);
   };
@@ -181,10 +229,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const saveAuth = (newTokens: AuthTokens, newUser: User) => {
+    bumpAuthEpoch();
     const tokensWithExpiry: AuthTokens = {
       ...newTokens,
       expires_at: newTokens.expires_at || (Date.now() + ((newTokens as any).expires_in || 900) * 1000),
     };
+    onboardingTracker.clearCache();
+    clearSubscriptionStatusCache();
+    try {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('reviewai_onboarding_completed_user');
+      }
+    } catch {}
     safeLocalStorage.setItem('auth_tokens', JSON.stringify(tokensWithExpiry));
     safeLocalStorage.setItem('auth_user', JSON.stringify(newUser));
     setTokens(tokensWithExpiry);
@@ -196,9 +252,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { user: newUser, tokens: newTokens } = response.data;
     saveAuth(newTokens, newUser);
 
-    // Check onboarding after login
-    if (typeof window !== 'undefined') {
-      checkOnboardingRedirect(window.location.pathname);
+    // Prefetch onboarding status immediately in parallel with route transition for non-admin users
+    if (typeof window !== 'undefined' && newUser.role !== 'admin') {
+      void onboardingTracker.getProgress().then((progress) => {
+        if (progress?.current_step === 'completed') {
+          try {
+            sessionStorage.setItem('reviewai_onboarding_completed_user', newUser.id);
+          } catch {}
+        }
+      });
     }
   };
 
@@ -214,9 +276,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    const activeRefreshToken = tokens?.refresh_token;
+    // Invalidate epoch immediately so any in-flight refresh discards its response
+    bumpAuthEpoch();
     try {
-      if (tokens?.refresh_token) {
-        await api.post('/auth/logout', { refresh_token: tokens.refresh_token });
+      if (activeRefreshToken) {
+        await api.post('/auth/logout', { refresh_token: activeRefreshToken });
       }
     } catch (error) {
       console.error('Logout error:', error);
@@ -230,11 +295,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error('No refresh token available');
     }
 
-    const response = await api.post<{ success: boolean; data: AuthTokens }>('/auth/refresh', {
-      refresh_token: tokens.refresh_token,
-    });
-    const newTokens = response.data;
-    safeLocalStorage.setItem('auth_tokens', JSON.stringify(newTokens));
+    const newTokens = await refreshSessionTokens(getApiBaseUrl()) as AuthTokens;
     setTokens(newTokens);
   };
 

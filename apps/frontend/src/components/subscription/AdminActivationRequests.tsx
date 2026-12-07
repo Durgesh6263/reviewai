@@ -60,6 +60,9 @@ export interface UpgradeRequestItem {
   plan_name?: string;
   plan_version_id?: string;
   duration_months?: number;
+  duration_key?: string;
+  duration_label?: string;
+  is_lifetime?: boolean;
   price_inr?: number;
   allocated_qr_quota?: number;
   allocated_ai_quota?: number;
@@ -305,7 +308,9 @@ export function AdminActivationRequests() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-foreground whitespace-nowrap">
-                        {r.duration_months ? `${r.duration_months} Months` : '—'}
+                        {r.is_lifetime || r.duration_key === 'lifetime' || r.duration_months === 0
+                          ? 'Lifetime Access'
+                          : (r.duration_months ? `${r.duration_months} ${r.duration_months === 1 ? 'Month' : 'Months'}` : '—')}
                       </td>
                       <td className="px-4 py-3 font-bold text-primary whitespace-nowrap">
                         {r.price_inr ? formatCurrency(r.price_inr) : '—'}
@@ -443,7 +448,9 @@ export function AdminActivationRequests() {
                     label="Plan Duration"
                     value={
                       <span className="font-semibold text-foreground">
-                        {selectedRequest.duration_months ? `${selectedRequest.duration_months} Months Fixed` : '—'}
+                        {selectedRequest.is_lifetime || selectedRequest.duration_key === 'lifetime' || selectedRequest.duration_months === 0
+                          ? 'Lifetime Access (No Fixed Expiry)'
+                          : (selectedRequest.duration_months ? `${selectedRequest.duration_months} ${selectedRequest.duration_months === 1 ? 'Month' : 'Months'} Fixed` : '—')}
                       </span>
                     }
                   />

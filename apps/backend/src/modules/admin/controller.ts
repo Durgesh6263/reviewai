@@ -172,8 +172,8 @@ export class AdminController {
   async updateSubscription(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
-      const { plan, duration_months, version_number, monthly_qr_limit, monthly_ai_limit, preserve_usage } = req.body;
-      const duration = duration_months ? (Number(duration_months) as 1 | 6 | 12) : 6;
+      const { plan, duration_months, duration_key, is_lifetime, version_number, monthly_qr_limit, monthly_ai_limit, preserve_usage } = req.body;
+      const duration = duration_months !== undefined ? Number(duration_months) : (is_lifetime || duration_key === 'lifetime' ? 0 : 6);
       const adminUserId = req.user?.sub || 'admin';
       const subscription = await this.adminService.updateSubscriptionPlan(
         id, 
@@ -181,7 +181,7 @@ export class AdminController {
         duration, 
         version_number, 
         adminUserId,
-        { monthly_qr_limit, monthly_ai_limit, preserve_usage }
+        { monthly_qr_limit, monthly_ai_limit, preserve_usage, duration_key, is_lifetime }
       );
       res.json({ success: true, data: subscription });
     } catch (error) {

@@ -162,7 +162,7 @@ export function PayNowLockModal({
             </p>
             <p className="flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-emerald-500 shrink-0" />
-              Select a 1, 6, or 12-month fixed duration plan with total quotas to instantly restore access.
+              Select a subscription plan and duration with monthly quotas to instantly restore access.
             </p>
           </div>
 

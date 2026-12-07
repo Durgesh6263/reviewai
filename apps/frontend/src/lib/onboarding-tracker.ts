@@ -16,6 +16,7 @@ export class OnboardingTracker {
   private static instance: OnboardingTracker;
   private progressCache: OnboardingProgress | null = null;
   private cacheTimestamp: number = 0;
+  private inFlightProgressPromise: Promise<OnboardingProgress | null> | null = null;
   private readonly CACHE_TTL = 30000; // 30 seconds
 
   static getInstance(): OnboardingTracker {
@@ -34,15 +35,33 @@ export class OnboardingTracker {
       return this.progressCache;
     }
 
-    try {
-      const response = await api.get<{ success: boolean; data: { progress: OnboardingProgress | null } }>('/onboarding/progress');
-      this.progressCache = response.data.progress;
-      this.cacheTimestamp = Date.now();
-      return this.progressCache;
-    } catch (error) {
-      console.error('Failed to fetch onboarding progress:', error);
-      return null;
+    if (this.inFlightProgressPromise) {
+      return this.inFlightProgressPromise;
     }
+
+    this.inFlightProgressPromise = (async () => {
+      try {
+        const response = await api.get<{ success: boolean; data: { progress: OnboardingProgress | null } }>('/onboarding/progress');
+        this.progressCache = response.data.progress;
+        this.cacheTimestamp = Date.now();
+        return this.progressCache;
+      } catch (error) {
+        console.error('Failed to fetch onboarding progress:', error);
+        return null;
+      } finally {
+        this.inFlightProgressPromise = null;
+      }
+    })();
+
+    return this.inFlightProgressPromise;
+  }
+
+  hasCachedCompletedProgress(): boolean {
+    return (
+      Boolean(this.progressCache) &&
+      Date.now() - this.cacheTimestamp < this.CACHE_TTL &&
+      this.progressCache?.current_step === 'completed'
+    );
   }
 
   /**
@@ -121,6 +140,7 @@ export class OnboardingTracker {
   clearCache(): void {
     this.progressCache = null;
     this.cacheTimestamp = 0;
+    this.inFlightProgressPromise = null;
   }
 
   /**

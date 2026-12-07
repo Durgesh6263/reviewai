@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { toast } from 'react-hot-toast';
 import { api } from '@/lib/api-client';
+import { warmUpHostedBackend } from '@/lib/backend-warmup';
 
 const forgotPasswordSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -25,9 +26,8 @@ export default function ForgotPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [step, setStep] = useState<'request' | 'sent'>('request');
 
-  // Proactively warm up backend service if asleep on free-tier hosting
   useEffect(() => {
-    fetch('/api/backend/health', { method: 'GET' }).catch(() => {});
+    warmUpHostedBackend();
   }, []);
 
   const {

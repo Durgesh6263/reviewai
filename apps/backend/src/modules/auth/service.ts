@@ -35,6 +35,15 @@ export class AuthService {
     private jwtRefreshSecret: string
   ) {
     AuthService.instance = this;
+    void this.warmUpAuthDependencies();
+  }
+
+  private async warmUpAuthDependencies(): Promise<void> {
+    try {
+      await this.supabase.from('users').select('id').limit(1);
+    } catch {
+      // Non-fatal startup TLS connection warmup
+    }
   }
 
   static invalidateUserCache(userId?: string): void {
@@ -52,7 +61,10 @@ export class AuthService {
   /**
    * Register a new user
    */
-  async register(data: RegisterRequest): Promise<AuthResponse> {
+  async register(
+    data: RegisterRequest,
+    meta?: { ipAddress?: string; userAgent?: string }
+  ): Promise<AuthResponse> {
     const { email, password, full_name } = data;
 
     // Check if user already exists
@@ -94,11 +106,18 @@ export class AuthService {
     // TODO: Send verification email
     // await this.emailService.sendVerificationEmail(email, email_verification_token);
 
-    // Generate tokens
-    const tokens = this.generateTokens(user as User);
+    // Create new token family & session identifiers
+    const familyId = crypto.randomUUID();
+    const sessionId = crypto.randomUUID();
+    const tokens = this.generateTokens(user as User, { familyId, sessionId });
 
-    // Store refresh token hash in database (optional, for revocation)
-    await this.storeRefreshToken(user.id, tokens.refresh_token);
+    // Persist hashed refresh token strictly (fail closed if DB persistence fails)
+    await this.storeRefreshToken(user.id, tokens.refresh_token, {
+      familyId,
+      sessionId,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
 
     return {
       user: this.sanitizeUser(user as User),
@@ -109,7 +128,7 @@ export class AuthService {
   /**
    * Login user with email and password
    */
-  async login(data: LoginRequest, ipAddress?: string): Promise<AuthResponse> {
+  async login(data: LoginRequest, ipAddress?: string, userAgent?: string): Promise<AuthResponse> {
     const email = data.email.trim().toLowerCase();
     const { password } = data;
 
@@ -159,11 +178,18 @@ export class AuthService {
     // Reset login attempts upon successful password verification
     this.resetLoginAttempts(email);
 
-    // Generate tokens immediately
-    const tokens = this.generateTokens(user);
+    // Create new session and token family for this login
+    const familyId = crypto.randomUUID();
+    const sessionId = crypto.randomUUID();
+    const tokens = this.generateTokens(user, { familyId, sessionId });
 
-    // Store refresh token hash in database for session persistence and rotation
-    await this.storeRefreshToken(user.id, tokens.refresh_token);
+    // Store hashed refresh token strictly (fail closed on DB failure)
+    await this.storeRefreshToken(user.id, tokens.refresh_token, {
+      familyId,
+      sessionId,
+      ipAddress,
+      userAgent,
+    });
 
     // Run post-login updates asynchronously without blocking response
     (async () => {
@@ -189,8 +215,11 @@ export class AuthService {
   /**
    * Refresh access token using refresh token
    */
-  async refreshToken(refreshToken: string): Promise<AuthTokens> {
-    // Verify refresh token
+  async refreshToken(
+    refreshToken: string,
+    meta?: { ipAddress?: string; userAgent?: string }
+  ): Promise<AuthTokens> {
+    // 1. Verify cryptographic JWT signature and token type
     let payload: TokenPayload;
     try {
       payload = jwt.verify(refreshToken, this.jwtRefreshSecret) as TokenPayload;
@@ -198,74 +227,90 @@ export class AuthService {
       throw new AuthenticationError('Invalid or expired refresh token');
     }
 
-    if (payload.type !== 'refresh') {
+    if (payload.type !== 'refresh' || !payload.sub) {
       throw new AuthenticationError('Invalid token type');
     }
 
-    // Check if refresh token exists in database (if table exists)
-    try {
-      const { data: storedToken, error } = await this.supabase
-        .from('refresh_tokens')
-        .select('id')
-        .eq('user_id', payload.sub)
-        .eq('token_hash', this.hashToken(refreshToken))
-        .gt('expires_at', new Date().toISOString())
-        .maybeSingle();
-
-      // If table exists and no error, but token was explicitly deleted/revoked, deny
-      if (!error && storedToken === null) {
-        throw new AuthenticationError('Refresh token revoked or expired');
-      }
-
-      // If storedToken was found, rotate it
-      if (storedToken) {
-        await this.supabase.from('refresh_tokens').delete().eq('id', storedToken.id);
-      }
-    } catch (err) {
-      if (err instanceof AuthenticationError) throw err;
-      // If table does not exist in schema, proceed with cryptographic JWT verification
-    }
-
-    // Get user
-    const { data: user } = await this.supabase
+    // 2. Load active user and verify account status
+    const { data: user, error: userErr } = await this.supabase
       .from('users')
       .select('*')
       .eq('id', payload.sub)
       .is('deleted_at', null)
       .single();
 
+    if (userErr && userErr.code !== 'PGRST116') {
+      logger.error({ code: userErr.code, err: userErr.message }, 'Database error verifying user during refresh');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
+
     if (!user) {
       throw new AuthenticationError('User not found');
     }
 
-    // Generate new tokens
-    const tokens = this.generateTokens(user);
+    const isDeactivated = (user as any).account_status === 'deactivated' || user.pilot_cohort === 'status:deactivated';
+    if (isDeactivated) {
+      throw new AppError('Your account has been deactivated by an administrator. Please contact support.', 403, 'ACCOUNT_DEACTIVATED');
+    }
 
-    // Rotate refresh token - store new
-    await this.storeRefreshToken(user.id, tokens.refresh_token);
+    // 3. Generate unique replacement tokens preserving session/family context
+    const tokens = this.generateTokens(user as User, {
+      familyId: payload.fid,
+      sessionId: payload.sid,
+    });
+    const oldHash = this.hashToken(refreshToken);
+    const newHash = this.hashToken(tokens.refresh_token);
+    const decodedNew = jwt.decode(tokens.refresh_token) as { exp?: number } | null;
+    const newExpiresAt = decodedNew?.exp
+      ? new Date(decodedNew.exp * 1000).toISOString()
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    // 4. Atomically validate, consume old token, detect replay, and insert child hash (fail closed)
+    const { data: rpcData, error: rpcError } = await this.supabase.rpc('rotate_refresh_token', {
+      p_old_hash: oldHash,
+      p_new_hash: newHash,
+      p_new_expires_at: newExpiresAt,
+      p_ip_address: meta?.ipAddress ?? null,
+      p_user_agent: meta?.userAgent ?? null,
+    });
+
+    if (rpcError) {
+      logger.error({ code: rpcError.code, err: rpcError.message }, 'Database error during atomic refresh token rotation');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
+
+    const outcome = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    if (!outcome || !outcome.status) {
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
+
+    if (outcome.status === 'REPLAY_DETECTED') {
+      logger.warn(
+        { userId: payload.sub, familyId: outcome.family_id },
+        'Refresh token reuse detected; entire token family revoked'
+      );
+      throw new AuthenticationError('Refresh token reuse detected. Session revoked.');
+    }
+
+    if (outcome.status !== 'ROTATED') {
+      throw new AuthenticationError('Invalid or expired refresh token');
+    }
+
+    if (outcome.user_id && outcome.user_id !== payload.sub) {
+      logger.error({ tokenSub: payload.sub, dbUserId: outcome.user_id }, 'Refresh token subject mismatch');
+      throw new AuthenticationError('Invalid refresh token');
+    }
 
     return tokens;
   }
 
   /**
-   * Logout user - revoke refresh token
+   * Logout user - revoke session token family (or all user sessions if no token specified)
    */
   async logout(userId: string, refreshToken?: string): Promise<void> {
-    try {
-      if (refreshToken) {
-        // Revoke specific token
-        await this.supabase
-          .from('refresh_tokens')
-          .delete()
-          .eq('user_id', userId)
-          .eq('token_hash', this.hashToken(refreshToken));
-      } else {
-        // Revoke all tokens for user
-        await this.supabase.from('refresh_tokens').delete().eq('user_id', userId);
-      }
-    } catch {
-      // Ignore database error if table does not exist
-    }
+    const tokenHash = refreshToken ? this.hashToken(refreshToken) : undefined;
+    const reason = refreshToken ? 'logout' : 'logout_all';
+    await this.revokeUserSessions(userId, reason, tokenHash);
   }
 
   /**
@@ -316,17 +361,17 @@ export class AuthService {
 
     const password_hash = await bcrypt.hash(newPassword, AUTH_CONSTANTS.BCRYPT_ROUNDS);
 
-    await this.supabase
-      .from('users')
-      .update({
-        password_hash,
-        password_reset_token: null,
-        password_reset_expires: null,
-      })
-      .eq('id', user.id);
+    const { error: resetErr } = await this.supabase.rpc('update_password_and_revoke_sessions', {
+      p_user_id: user.id,
+      p_password_hash: password_hash,
+      p_reason: 'password_reset',
+      p_clear_reset_fields: true,
+    });
 
-    // Revoke all refresh tokens on password reset
-    await this.supabase.from('refresh_tokens').delete().eq('user_id', user.id);
+    if (resetErr) {
+      logger.error({ code: resetErr.code, err: resetErr.message, userId: user.id }, 'Failed transactional password reset');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
   }
 
   /**
@@ -375,13 +420,17 @@ export class AuthService {
 
     const password_hash = await bcrypt.hash(newPassword, AUTH_CONSTANTS.BCRYPT_ROUNDS);
 
-    await this.supabase
-      .from('users')
-      .update({ password_hash })
-      .eq('id', userId);
+    const { error: changeErr } = await this.supabase.rpc('update_password_and_revoke_sessions', {
+      p_user_id: userId,
+      p_password_hash: password_hash,
+      p_reason: 'password_changed',
+      p_clear_reset_fields: false,
+    });
 
-    // Revoke all refresh tokens on password change
-    await this.supabase.from('refresh_tokens').delete().eq('user_id', userId);
+    if (changeErr) {
+      logger.error({ code: changeErr.code, err: changeErr.message, userId }, 'Failed transactional password change');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
   }
 
   /**
@@ -454,12 +503,20 @@ export class AuthService {
   /**
    * Generate JWT tokens
    */
-  private generateTokens(user: User): AuthTokens {
+  private generateTokens(
+    user: User,
+    context?: { familyId?: string; sessionId?: string }
+  ): AuthTokens {
+    const familyId = context?.familyId || crypto.randomUUID();
+    const sessionId = context?.sessionId || crypto.randomUUID();
+
     const accessPayload: Omit<TokenPayload, 'iat' | 'exp'> = {
       sub: user.id,
       email: user.email,
       role: user.role,
       type: 'access',
+      jti: crypto.randomUUID(),
+      sid: sessionId,
     };
 
     const refreshPayload: Omit<TokenPayload, 'iat' | 'exp'> = {
@@ -467,6 +524,9 @@ export class AuthService {
       email: user.email,
       role: user.role,
       type: 'refresh',
+      jti: crypto.randomUUID(),
+      sid: sessionId,
+      fid: familyId,
     };
 
     const access_token = jwt.sign(accessPayload, this.jwtSecret, {
@@ -492,19 +552,47 @@ export class AuthService {
   }
 
   /**
-   * Store refresh token hash in database
+   * Store hashed refresh token in database (fail closed if storage fails)
    */
-  private async storeRefreshToken(userId: string, refreshToken: string): Promise<void> {
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+  private async storeRefreshToken(
+    userId: string,
+    refreshToken: string,
+    meta: { familyId: string; sessionId: string; ipAddress?: string; userAgent?: string }
+  ): Promise<void> {
+    const decoded = jwt.decode(refreshToken) as { exp?: number } | null;
+    const expiresAt = decoded?.exp
+      ? new Date(decoded.exp * 1000).toISOString()
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
-    try {
-      await this.supabase.from('refresh_tokens').insert({
-        user_id: userId,
-        token_hash: this.hashToken(refreshToken),
-        expires_at: expiresAt.toISOString(),
-      });
-    } catch {
-      // If table does not exist, JWT cryptographic signature ensures token integrity
+    const { error } = await this.supabase.rpc('issue_refresh_token', {
+      p_user_id: userId,
+      p_token_hash: this.hashToken(refreshToken),
+      p_family_id: meta.familyId,
+      p_session_id: meta.sessionId,
+      p_expires_at: expiresAt,
+      p_ip_address: meta.ipAddress ?? null,
+      p_user_agent: meta.userAgent ?? null,
+    });
+
+    if (error) {
+      logger.error({ code: error.code, err: error.message, userId }, 'Failed to persist refresh token');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
+  }
+
+  /**
+   * Revoke token family (or all user refresh tokens) in database (fail closed)
+   */
+  private async revokeUserSessions(userId: string, reason: string, tokenHash?: string): Promise<void> {
+    const { error } = await this.supabase.rpc('revoke_refresh_token_family', {
+      p_user_id: userId,
+      p_token_hash: tokenHash ?? null,
+      p_reason: reason,
+    });
+
+    if (error) {
+      logger.error({ code: error.code, err: error.message, userId, reason }, 'Failed to revoke refresh token session');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
     }
   }
 

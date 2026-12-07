@@ -4,11 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, useEffect, type ReactNode } from 'react';
 import { AuthProvider } from '@/lib/auth-provider';
 import { ThemeProvider } from '@/lib/theme-provider';
+import { warmUpHostedBackend } from '@/lib/backend-warmup';
 
 export function Providers({ children }: { children: ReactNode }) {
   useEffect(() => {
-    // Proactively warm up backend service on initial client session mount
-    fetch('/api/backend/health', { method: 'GET' }).catch(() => {});
+    warmUpHostedBackend();
   }, []);
 
   const [queryClient] = useState(

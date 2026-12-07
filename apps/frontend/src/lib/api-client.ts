@@ -1,8 +1,9 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { useAuth } from '@/lib/auth-provider';
 import { safeLocalStorage } from '@/lib/storage';
+import { refreshSessionTokens, bumpAuthEpoch } from '@/lib/refresh-coordinator';
 
-const getApiBaseUrl = () => {
+export const getApiBaseUrl = () => {
   if (typeof window !== 'undefined') {
     // When executing in a browser on any production or deployed domain,
     // always use same-origin relative URL /api/v1. Next.js rewrites in next.config.js
@@ -25,7 +26,6 @@ const getApiBaseUrl = () => {
 
 class ApiClient {
   private client: AxiosInstance;
-  private refreshPromise: Promise<void> | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -177,41 +177,17 @@ class ApiClient {
   }
 
   private async refreshAccessToken(): Promise<void> {
-    // Prevent multiple simultaneous refresh attempts
-    if (this.refreshPromise) {
-      return this.refreshPromise;
-    }
-
-    this.refreshPromise = (async () => {
-      const tokens = safeLocalStorage.getItem('auth_tokens');
-      if (!tokens) {
-        throw new Error('No tokens available');
-      }
-
-      const parsed = JSON.parse(tokens);
-      if (!parsed.refresh_token) {
-        throw new Error('No refresh token available');
-      }
-
-      const response = await axios.post(`${getApiBaseUrl()}/auth/refresh`, {
-        refresh_token: parsed.refresh_token,
-      });
-
-      const newTokens = response.data.data;
-      safeLocalStorage.setItem('auth_tokens', JSON.stringify(newTokens));
-    })();
-
-    try {
-      await this.refreshPromise;
-    } finally {
-      this.refreshPromise = null;
-    }
+    await refreshSessionTokens(getApiBaseUrl());
   }
 
   private clearAuthAndRedirect() {
+    bumpAuthEpoch();
     safeLocalStorage.removeItem('auth_tokens');
     safeLocalStorage.removeItem('auth_user');
     if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem('reviewai_onboarding_completed_user');
+      } catch {}
       // Public review pages must NEVER redirect customer to login
       if (
         window.location.pathname.startsWith('/r/') ||

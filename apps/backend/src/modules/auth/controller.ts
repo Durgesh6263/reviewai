@@ -29,7 +29,9 @@ export class AuthController {
   register = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const data: RegisterInput = req.body;
-      const result = await this.authService.register(data);
+      const ipAddress = req.ip || req.socket.remoteAddress;
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+      const result = await this.authService.register(data, { ipAddress, userAgent });
       ApiResponse.created(res, result, 'Registration successful. Please verify your email.');
     } catch (error) {
       next(error);
@@ -44,7 +46,8 @@ export class AuthController {
     try {
       const data: LoginInput = req.body;
       const ipAddress = req.ip || req.socket.remoteAddress;
-      const result = await this.authService.login(data, ipAddress);
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+      const result = await this.authService.login(data, ipAddress, userAgent);
       ApiResponse.ok(res, result, 'Login successful');
     } catch (error) {
       next(error);
@@ -58,7 +61,9 @@ export class AuthController {
   refresh = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const data: RefreshTokenInput = req.body;
-      const tokens = await this.authService.refreshToken(data.refresh_token);
+      const ipAddress = req.ip || req.socket.remoteAddress;
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+      const tokens = await this.authService.refreshToken(data.refresh_token, { ipAddress, userAgent });
       ApiResponse.ok(res, tokens, 'Token refreshed successfully');
     } catch (error) {
       next(error);
@@ -72,7 +77,7 @@ export class AuthController {
   logout = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = (req as any).user?.sub;
-      const refreshToken = req.body.refresh_token;
+      const refreshToken = req.body?.refresh_token;
 
       if (!userId) {
         throw new AppError('User not authenticated', 401, 'NOT_AUTHENTICATED');

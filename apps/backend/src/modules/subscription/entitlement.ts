@@ -71,14 +71,15 @@ export interface MonthlyPeriodHistoryRecord {
 export function calculateUsagePeriod(
   startDateStr: string,
   expiryDateStr: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  isLifetime: boolean = false
 ): UsagePeriod {
   const rawStart = new Date(startDateStr);
   const rawExpiry = new Date(expiryDateStr);
   const nowMs = asOfDate.getTime();
   const expiryMs = rawExpiry.getTime();
 
-  if (nowMs >= expiryMs) {
+  if (!isLifetime && nowMs >= expiryMs) {
     return {
       period_index: -1,
       period_start: startDateStr,
@@ -93,42 +94,32 @@ export function calculateUsagePeriod(
   const startMonth = rawStart.getUTCMonth();
   const startDay = rawStart.getUTCDate();
 
-  let k = 0;
-  while (k < 120) {
-    const pStartYear = startYear + Math.floor((startMonth + k) / 12);
-    const pStartMonth = (startMonth + k) % 12;
-    const maxDaysStart = new Date(Date.UTC(pStartYear, pStartMonth + 1, 0)).getUTCDate();
-    const actualStartDay = Math.min(startDay, maxDaysStart);
-    const pStart = new Date(Date.UTC(pStartYear, pStartMonth, actualStartDay, 0, 0, 0, 0));
+  const buildPeriodStart = (idx: number) => {
+    const y = startYear + Math.floor((startMonth + idx) / 12);
+    const m = (startMonth + idx) % 12;
+    const maxDays = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m, Math.min(startDay, maxDays), 0, 0, 0, 0));
+  };
 
-    const pNextYear = startYear + Math.floor((startMonth + k + 1) / 12);
-    const pNextMonth = (startMonth + k + 1) % 12;
-    const maxDaysNext = new Date(Date.UTC(pNextYear, pNextMonth + 1, 0)).getUTCDate();
-    const actualNextDay = Math.min(startDay, maxDaysNext);
-    const pNextStart = new Date(Date.UTC(pNextYear, pNextMonth, actualNextDay, 0, 0, 0, 0));
-
-    if (nowMs >= pStart.getTime() && nowMs < pNextStart.getTime()) {
-      // Period end is 1 day before the next period starts
-      const pEnd = new Date(pNextStart.getTime() - 86400000);
-      const effectiveEnd = pEnd.getTime() > expiryMs ? rawExpiry : pEnd;
-      const nextReset = pNextStart.getTime() > expiryMs ? rawExpiry : pNextStart;
-
-      return {
-        period_index: k,
-        period_start: pStart.toISOString(),
-        period_end: effectiveEnd.toISOString(),
-        next_reset: nextReset.toISOString(),
-        is_past_expiry: false,
-      };
-    }
+  let k = Math.max(0, (asOfDate.getUTCFullYear() - startYear) * 12 + (asOfDate.getUTCMonth() - startMonth));
+  while (k > 0 && nowMs < buildPeriodStart(k).getTime()) {
+    k--;
+  }
+  while (nowMs >= buildPeriodStart(k + 1).getTime()) {
     k++;
   }
 
+  const pStart = buildPeriodStart(k);
+  const pNextStart = buildPeriodStart(k + 1);
+  const pEnd = new Date(pNextStart.getTime() - 86400000);
+  const effectiveEnd = (!isLifetime && pEnd.getTime() > expiryMs) ? rawExpiry : pEnd;
+  const nextReset = (!isLifetime && pNextStart.getTime() > expiryMs) ? rawExpiry : pNextStart;
+
   return {
-    period_index: 0,
-    period_start: rawStart.toISOString(),
-    period_end: rawExpiry.toISOString(),
-    next_reset: rawExpiry.toISOString(),
+    period_index: k,
+    period_start: pStart.toISOString(),
+    period_end: effectiveEnd.toISOString(),
+    next_reset: nextReset.toISOString(),
     is_past_expiry: false,
   };
 }
@@ -139,7 +130,8 @@ export function calculateUsagePeriod(
 export function calculatePeriodForIndex(
   startDateStr: string,
   expiryDateStr: string,
-  k: number
+  k: number,
+  isLifetime: boolean = false
 ): { period_start: string; period_end: string; next_reset: string } {
   const rawStart = new Date(startDateStr);
   const rawExpiry = new Date(expiryDateStr);
@@ -162,8 +154,8 @@ export function calculatePeriodForIndex(
   const pNextStart = new Date(Date.UTC(pNextYear, pNextMonth, actualNextDay, 0, 0, 0, 0));
 
   const pEnd = new Date(pNextStart.getTime() - 86400000);
-  const effectiveEnd = pEnd.getTime() > expiryMs ? rawExpiry : pEnd;
-  const nextReset = pNextStart.getTime() > expiryMs ? rawExpiry : pNextStart;
+  const effectiveEnd = (!isLifetime && pEnd.getTime() > expiryMs) ? rawExpiry : pEnd;
+  const nextReset = (!isLifetime && pNextStart.getTime() > expiryMs) ? rawExpiry : pNextStart;
 
   return {
     period_start: pStart.toISOString(),
@@ -186,6 +178,9 @@ export interface BusinessEntitlement {
   plan_name: string;
   duration_months: number;
   duration_days?: number;
+  duration_key?: string;
+  duration_label?: string;
+  is_lifetime?: boolean;
   price_inr: number;
   start_date: string;
   end_date: string;
@@ -297,7 +292,7 @@ export class EntitlementService {
     const cached = this.entitlementCache.get(businessId);
     if (cached && (now - cached.cachedAt) < this.ENTITLEMENT_CACHE_TTL_MS) {
       // Re-evaluate expiration boundary against asOfDate
-      if (!cached.entitlement.is_expired && now >= new Date(cached.entitlement.end_date).getTime()) {
+      if (!cached.entitlement.is_expired && !cached.entitlement.is_lifetime && now >= new Date(cached.entitlement.end_date).getTime()) {
         this.entitlementCache.delete(businessId);
       } else {
         return cached.entitlement;
@@ -434,10 +429,11 @@ export class EntitlementService {
       }
     } else if (sub.status === 'active') {
       const meta = sub.metadata || {};
+      const isLifetime = Boolean(meta.is_lifetime === true || meta.duration === 'lifetime' || (sub.duration_months === 0 && !isTrial));
       const startDateStr = sub.current_period_start || sub.created_at;
-      const expiryDateStr = sub.current_period_end;
-      const period = calculateUsagePeriod(startDateStr, expiryDateStr, asOfDate);
-      const isPastExpiry = period.is_past_expiry || (expiryDateStr ? asOfDate.getTime() >= new Date(expiryDateStr).getTime() : false);
+      const expiryDateStr = sub.current_period_end || '9999-12-31T23:59:59.000Z';
+      const period = calculateUsagePeriod(startDateStr, expiryDateStr, asOfDate, isLifetime);
+      const isPastExpiry = !isLifetime && (period.is_past_expiry || (expiryDateStr ? asOfDate.getTime() >= new Date(expiryDateStr).getTime() : false));
 
       if (isPastExpiry) {
         try {
@@ -466,7 +462,7 @@ export class EntitlementService {
           const history: MonthlyPeriodHistoryRecord[] = Array.isArray(meta.monthly_history) ? [...meta.monthly_history] : [];
 
           for (let idx = storedPeriodIndex; idx < period.period_index; idx++) {
-            const pIdx = calculatePeriodForIndex(startDateStr, expiryDateStr, idx);
+            const pIdx = calculatePeriodForIndex(startDateStr, expiryDateStr, idx, isLifetime);
             const pQrUsed = idx === storedPeriodIndex ? Number(meta.current_month_qr_used ?? meta.used_qr_quota ?? meta.used_qr ?? 0) : 0;
             const pAiUsed = idx === storedPeriodIndex ? Number(meta.current_month_ai_used ?? meta.used_ai_quota ?? meta.used_ai ?? 0) : 0;
 
@@ -530,6 +526,7 @@ export class EntitlementService {
   parseSubscriptionRecord(sub: any, asOfDate: Date = new Date()): BusinessEntitlement {
     const meta = sub.metadata || {};
     const isTrial = sub.status === 'trialing' || sub.plan_id === 'free_trial' || sub.plan_id === 'free';
+    const isLifetime = Boolean(!isTrial && (meta.is_lifetime === true || meta.duration === 'lifetime' || (sub.duration_months === 0 && !isTrial)));
     const trialLatest = planConfigService.getLatestTrialConfigSync();
     const now = asOfDate.getTime();
 
@@ -555,13 +552,17 @@ export class EntitlementService {
       } else {
         isTimeExpired = originalEndMs > 0 ? now >= originalEndMs : false;
       }
+    } else if (isLifetime) {
+      // Lifetime plan: No fixed expiry while the platform operates
+      isTimeExpired = false;
+      endMs = originalEndMs > 0 ? originalEndMs : new Date('9999-12-31T23:59:59.000Z').getTime();
     } else {
       // Paid plan: Immutable snapshot expiry
       isTimeExpired = originalEndMs > 0 ? now >= originalEndMs : false;
     }
 
     const endDateStr = new Date(endMs).toISOString();
-    const daysRemaining = Math.max(0, Math.ceil((endMs - now) / 86400000));
+    const daysRemaining = isLifetime ? -1 : Math.max(0, Math.ceil((endMs - now) / 86400000));
 
     // Resolve Total Quotas: Active trials ALWAYS resolve the latest Admin Trial Config authoritatively
     let totalQr: number;
@@ -617,7 +618,7 @@ export class EntitlementService {
     // Monthly Quota & Period Calculation
     const monthlyQr = totalQr;
     const monthlyAi = totalAi;
-    const period = calculateUsagePeriod(startDateStr, endDateStr, asOfDate);
+    const period = calculateUsagePeriod(startDateStr, endDateStr, asOfDate, isLifetime);
     const storedPeriodIndex = typeof meta.current_period_index === 'number' ? meta.current_period_index : 0;
     const isNewPeriod = !isTrial && !period.is_past_expiry && period.period_index > storedPeriodIndex;
 
@@ -652,13 +653,15 @@ export class EntitlementService {
           ? 0 
           : (monthlyAi === -1 ? -1 : Math.max(0, monthlyAi - currentMonthAiUsed)));
 
-    // Accurate Expiry Determination: based on server/database time boundary
+    // Accurate Expiry Determination: based on server/database time boundary (never time-expired if lifetime)
     const isExpired = Boolean(
-      isTimeExpired || 
-      wasAlreadyExpired || 
-      sub.status === 'expired' || 
-      (!isTrial && period.is_past_expiry) ||
-      (originalEndMs > 0 && now >= originalEndMs)
+      sub.status === 'expired' ||
+      (!isLifetime && (
+        isTimeExpired ||
+        wasAlreadyExpired ||
+        (!isTrial && period.is_past_expiry) ||
+        (originalEndMs > 0 && now >= originalEndMs)
+      ))
     );
 
     const effectiveStatus: 'active' | 'trialing' | 'expired' | 'canceled' | 'suspended' = 
@@ -714,13 +717,16 @@ export class EntitlementService {
     const isFullyActive = !isExpired && effectiveStatus !== 'canceled' && effectiveStatus !== 'suspended';
 
     const planName = meta.plan_name || (isTrial ? 'Free Trial' : (sub.plan_id ? sub.plan_id.charAt(0).toUpperCase() + sub.plan_id.slice(1) : 'Base'));
-    const durationMonths = meta.duration_months !== undefined ? Number(meta.duration_months) : (isTrial ? 0 : 6);
+    const durationMonths = isLifetime ? 0 : (meta.duration_months !== undefined ? Number(meta.duration_months) : (isTrial ? 0 : 6));
+    const durationKey = isLifetime ? 'lifetime' : (meta.duration || (isTrial ? `${durationDays || 14}_days` : `${durationMonths}_month${durationMonths === 1 ? '' : 's'}`));
+    const durationLabel = meta.duration_label || (isLifetime ? 'Lifetime Access' : (isTrial ? `${durationDays || 14} Days` : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`));
     const priceInr = meta.price_inr !== undefined ? Number(meta.price_inr) : (sub.price_cents ? sub.price_cents / 100 : 0);
 
     return {
       business_id: sub.business_id,
       subscription_id: sub.id,
       is_trial: isTrial,
+      is_lifetime: isLifetime,
       status: effectiveStatus,
       is_expired: isExpired,
       is_qr_allowed: isQrAllowed,
@@ -731,6 +737,8 @@ export class EntitlementService {
       plan_name: planName,
       duration_months: durationMonths,
       duration_days: durationDays,
+      duration_key: durationKey,
+      duration_label: durationLabel,
       price_inr: priceInr,
       start_date: startDateStr,
       end_date: endDateStr,
@@ -949,8 +957,8 @@ export class EntitlementService {
       return res;
     }
 
-    // 2. Expiry Check (Rule A): current_time >= end_date OR status === 'expired'
-    if (entitlement.is_expired || entitlement.status === 'expired' || asOfDate.getTime() >= new Date(entitlement.end_date).getTime()) {
+    // 2. Expiry Check (Rule A): current_time >= end_date OR status === 'expired' (lifetime never expires by time)
+    if (entitlement.is_expired || entitlement.status === 'expired' || (!entitlement.is_lifetime && asOfDate.getTime() >= new Date(entitlement.end_date).getTime())) {
       const reason: BlockReason = entitlement.is_trial ? 'TRIAL_EXPIRED' : 'SUBSCRIPTION_EXPIRED';
       try {
         await this.supabase
@@ -966,7 +974,7 @@ export class EntitlementService {
       return res;
     }
 
-    // 3. Quota Exhaustion Rules (Rules B, C, D):
+    // 3. Quota Exhaustion & Feature Permission Rules (Rules B, C, D):
     if (serviceType === 'qr_scan' || serviceType === 'create_qr') {
       if (!entitlement.is_qr_allowed) {
         const reason: BlockReason = 'QR_QUOTA_EXHAUSTED';
@@ -1000,6 +1008,16 @@ export class EntitlementService {
     }
 
     if (serviceType === 'ai_generation' || serviceType === 'ai_review' || serviceType === 'review_flow') {
+      if (entitlement.features && entitlement.features.ai_generation === false && entitlement.features.ai_reviews !== true) {
+        const res: CanUseServiceResult = {
+          allowed: false,
+          reason: 'FEATURE_NOT_INCLUDED',
+          message: this.getReasonMessage('FEATURE_NOT_INCLUDED'),
+          entitlement,
+        };
+        this.logEntitlementDecision(businessId, serviceType, entitlement, res);
+        return res;
+      }
       if (!entitlement.is_ai_allowed) {
         const reason: BlockReason = 'AI_QUOTA_EXHAUSTED';
         const res: CanUseServiceResult = { allowed: false, reason, message: this.getReasonMessage(reason), entitlement };
@@ -1014,6 +1032,36 @@ export class EntitlementService {
     const res: CanUseServiceResult = { allowed: true, entitlement };
     this.logEntitlementDecision(businessId, serviceType, entitlement, res);
     return res;
+  }
+
+  /**
+   * Check whether a specific feature permission is enabled on the business's active subscription snapshot.
+   */
+  async canUseFeature(businessId: string, featureKey: string, asOfDate: Date = new Date()): Promise<CanUseServiceResult> {
+    const entitlement = await this.getBusinessEntitlement(businessId, asOfDate);
+
+    if (entitlement.status === 'canceled') {
+      return { allowed: false, reason: 'CANCELED', message: this.getReasonMessage('CANCELED'), entitlement };
+    }
+    if (entitlement.status === 'suspended') {
+      return { allowed: false, reason: 'SUSPENDED', message: this.getReasonMessage('SUSPENDED'), entitlement };
+    }
+    if (entitlement.is_expired || entitlement.status === 'expired' || (!entitlement.is_lifetime && asOfDate.getTime() >= new Date(entitlement.end_date).getTime())) {
+      const reason: BlockReason = entitlement.is_trial ? 'TRIAL_EXPIRED' : 'SUBSCRIPTION_EXPIRED';
+      return { allowed: false, reason, message: this.getReasonMessage(reason), entitlement };
+    }
+
+    const enabled = Boolean(entitlement.features?.[featureKey]);
+    if (!enabled) {
+      return {
+        allowed: false,
+        reason: 'FEATURE_NOT_INCLUDED',
+        message: this.getReasonMessage('FEATURE_NOT_INCLUDED'),
+        entitlement,
+      };
+    }
+
+    return { allowed: true, entitlement };
   }
 
   /**
@@ -1080,7 +1128,7 @@ export class EntitlementService {
       if (entitlement.status === 'suspended') {
         return { success: false, allowed: false, reason: 'SUSPENDED' };
       }
-      if (entitlement.status === 'expired' || asOfDate.getTime() >= new Date(entitlement.end_date).getTime()) {
+      if (entitlement.status === 'expired' || (!entitlement.is_lifetime && asOfDate.getTime() >= new Date(entitlement.end_date).getTime())) {
         const reason: BlockReason = entitlement.is_trial ? 'TRIAL_EXPIRED' : 'SUBSCRIPTION_EXPIRED';
         return { success: false, allowed: false, reason };
       }
@@ -1092,6 +1140,9 @@ export class EntitlementService {
           return { success: false, allowed: false, reason };
         }
       } else if (serviceType === 'ai_generation') {
+        if (entitlement.features && entitlement.features.ai_generation === false && entitlement.features.ai_reviews !== true) {
+          return { success: false, allowed: false, reason: 'FEATURE_NOT_INCLUDED' };
+        }
         if (entitlement.monthly_ai_quota !== -1 && (entitlement.current_month_ai_used + units) > entitlement.monthly_ai_quota) {
           const reason: BlockReason = 'AI_QUOTA_EXHAUSTED';
           return { success: false, allowed: false, reason };
@@ -1101,8 +1152,9 @@ export class EntitlementService {
       // 3. Prepare updated values
       const currentMeta = sub.metadata || {};
       const startDateStr = sub.current_period_start || sub.created_at;
-      const expiryDateStr = sub.current_period_end;
-      const period = calculateUsagePeriod(startDateStr, expiryDateStr, asOfDate);
+      const expiryDateStr = sub.current_period_end || '9999-12-31T23:59:59.000Z';
+      const isLifetime = Boolean(entitlement.is_lifetime);
+      const period = calculateUsagePeriod(startDateStr, expiryDateStr, asOfDate, isLifetime);
       const storedPeriodIndex = typeof currentMeta.current_period_index === 'number' ? currentMeta.current_period_index : 0;
       const isNewPeriod = !entitlement.is_trial && !period.is_past_expiry && period.period_index > storedPeriodIndex;
 
@@ -1113,7 +1165,7 @@ export class EntitlementService {
 
       if (isNewPeriod) {
         for (let idx = storedPeriodIndex; idx < period.period_index; idx++) {
-          const pIdx = calculatePeriodForIndex(startDateStr, expiryDateStr, idx);
+          const pIdx = calculatePeriodForIndex(startDateStr, expiryDateStr, idx, isLifetime);
           const pQr = idx === storedPeriodIndex ? Number(currentMeta.current_month_qr_used ?? currentMeta.used_qr_quota ?? 0) : 0;
           const pAi = idx === storedPeriodIndex ? Number(currentMeta.current_month_ai_used ?? currentMeta.used_ai_quota ?? 0) : 0;
           if (!updatedMonthlyHistory.some(h => h.period_index === idx)) {
@@ -1317,7 +1369,9 @@ export class EntitlementService {
     businessId: string;
     ownerId?: string;
     planId: string;
-    durationMonths: 1 | 6 | 12;
+    durationMonths: number;
+    durationKey?: string;
+    isLifetime?: boolean;
     versionNumber?: number; // Optional explicit version; defaults to latest published
     assignedBy?: string;
     price?: number;
@@ -1360,15 +1414,9 @@ export class EntitlementService {
       ownerId = anyUser?.id;
     }
 
-    // Fetch plan configuration from admin_settings
-    const { data: settings } = await this.supabase
-      .from('admin_settings')
-      .select('limits')
-      .limit(1)
-      .maybeSingle();
-
-    const planList = settings?.limits?.plans || [];
-    const planDef = planList.find((p: any) => p.id === planId) || {
+    // Fetch plan configuration authoritatively via planConfigService
+    const planList = await planConfigService.getPlans(true);
+    const planDef: any = planList.find((p: any) => p.id === planId) || {
       id: planId,
       name: planId.charAt(0).toUpperCase() + planId.slice(1),
       features: {}
@@ -1384,32 +1432,52 @@ export class EntitlementService {
       targetVersion = planDef.versions?.find((v: any) => v.status === 'active') || planDef.versions?.[0];
     }
 
-    const durationKey = `${durationMonths}_months` as '1_month' | '6_months' | '12_months';
-    const durationOffering = targetVersion?.durations?.[durationKey] || {
-      duration_months: durationMonths,
+    const resolvedDuration = planConfigService.resolveDurationOffering(
+      targetVersion?.durations,
+      durationMonths,
+      params.durationKey,
+      params.isLifetime
+    );
+
+    const durationOffering: any = resolvedDuration?.offering || {
+      duration_months: params.isLifetime ? 0 : durationMonths,
+      is_lifetime: Boolean(params.isLifetime || params.durationKey === 'lifetime' || durationMonths === 0),
       price_inr: planId === 'base' ? (durationMonths === 6 ? 2499 : 499) : 1499,
       monthly_qr_quota: planId === 'base' ? 200 : (planId === 'pro' ? 1000 : -1),
       monthly_ai_quota: planId === 'base' ? 100 : (planId === 'pro' ? 500 : -1),
+      max_qr_codes: planId === 'unlimited' ? 999 : 5,
     };
 
+    const isLifetime = Boolean(params.isLifetime || durationOffering?.is_lifetime || params.durationKey === 'lifetime' || durationMonths === 0);
+    const resolvedDurationMonths = isLifetime ? 0 : (Number(durationOffering.duration_months) || durationMonths || 1);
+    const durationKey = params.durationKey || resolvedDuration?.key || (isLifetime ? 'lifetime' : `${resolvedDurationMonths}_month${resolvedDurationMonths === 1 ? '' : 's'}`);
+    const durationLabel = durationOffering?.label || (isLifetime ? 'Lifetime Access' : `${resolvedDurationMonths} ${resolvedDurationMonths === 1 ? 'Month' : 'Months'}`);
+
     const startDate = params.startDate ? new Date(params.startDate) : new Date();
-    const endDate = new Date(startDate);
-    endDate.setMonth(endDate.getMonth() + durationMonths);
+    const endDate = isLifetime
+      ? new Date('9999-12-31T23:59:59.000Z')
+      : (() => {
+          const d = new Date(startDate);
+          d.setMonth(d.getMonth() + resolvedDurationMonths);
+          return d;
+        })();
 
     const planVersionId = params.planVersionId || `${planId}_v${targetVersion?.version_number || 1}`;
     const monthlyQr = params.qrQuota !== undefined 
       ? Number(params.qrQuota) 
-      : Number((durationOffering as any).monthly_qr_quota ?? (durationOffering as any).allocated_qr_quota ?? 200);
+      : Number(durationOffering.monthly_qr_quota ?? durationOffering.allocated_qr_quota ?? 200);
     const monthlyAi = params.aiQuota !== undefined 
       ? Number(params.aiQuota) 
-      : Number((durationOffering as any).monthly_ai_quota ?? (durationOffering as any).allocated_ai_quota ?? 100);
+      : Number(durationOffering.monthly_ai_quota ?? durationOffering.allocated_ai_quota ?? 100);
 
     const priceInr = params.price !== undefined ? Number(params.price) : Number(durationOffering.price_inr ?? 2499);
     const priceCents = priceInr * 100;
-    const maxQrCodes = params.maxQRCodes !== undefined ? Number(params.maxQRCodes) : (planDef.features?.max_qr_codes ?? (planId === 'unlimited' ? 999 : 5));
+    const maxQrCodes = params.maxQRCodes !== undefined
+      ? Number(params.maxQRCodes)
+      : (durationOffering.max_qr_codes !== undefined ? Number(durationOffering.max_qr_codes) : (planDef.features?.max_qr_codes ?? (planId === 'unlimited' ? -1 : 5)));
     const features = params.features || planDef.features || {};
 
-    const period = calculateUsagePeriod(startDate.toISOString(), endDate.toISOString(), startDate);
+    const period = calculateUsagePeriod(startDate.toISOString(), endDate.toISOString(), startDate, isLifetime);
 
     // Query existing subscription to preserve complete historical record
     const { data: existingSub } = await this.supabase
@@ -1465,7 +1533,9 @@ export class EntitlementService {
       plan_version_number: targetVersion?.version_number || 1,
       plan_name: planDef.name || (planId.charAt(0).toUpperCase() + planId.slice(1)),
       duration: durationKey,
-      duration_months: durationMonths,
+      duration_label: durationLabel,
+      duration_months: resolvedDurationMonths,
+      is_lifetime: isLifetime,
       price_inr: priceInr,
       amount: priceCents,
       monthly_qr_quota: monthlyQr,
@@ -1508,7 +1578,7 @@ export class EntitlementService {
           owner_id: ownerId,
           plan_id: planId,
           status: 'active',
-          billing_cycle: durationMonths === 12 ? 'annual' : 'monthly',
+          billing_cycle: resolvedDurationMonths >= 12 || isLifetime ? 'annual' : 'monthly',
           price_cents: priceCents,
           currency: 'INR',
           current_period_start: startDate.toISOString(),

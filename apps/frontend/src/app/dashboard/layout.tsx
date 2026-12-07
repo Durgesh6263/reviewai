@@ -9,6 +9,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useAuth } from '@/lib/auth-provider';
 import { onboardingTracker } from '@/lib/onboarding-tracker';
 import { api } from '@/lib/api-client';
+import { getSubscriptionStatusShared } from '@/lib/subscription-status-cache';
 import { PayNowLockModal } from '@/components/subscription/PayNowLockModal';
 import { cn } from '@/lib/utils';
 
@@ -51,7 +52,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       const targetBizId = bizId || queryBizId || storedBizId;
       const subQuery = targetBizId ? `?business_id=${encodeURIComponent(targetBizId)}` : '';
 
-      api.get<{ data: any }>(`/subscription/status${subQuery}`)
+      getSubscriptionStatusShared(subQuery)
         .then((res: { data: any }) => {
           if (isMounted && res.data) {
             setSubStatus({
@@ -104,13 +105,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         return;
       }
 
+      // If onboarding was already confirmed completed for this user in cache or sessionStorage,
+      // render dashboard children immediately while re-verifying in the background
+      const hasSessionCompletion =
+        onboardingTracker.hasCachedCompletedProgress() ||
+        (typeof window !== 'undefined' &&
+          sessionStorage.getItem('reviewai_onboarding_completed_user') === user.id);
+
+      if (hasSessionCompletion) {
+        setOnboardingComplete(true);
+        setCheckingOnboarding(false);
+      }
+
       try {
         const progress = await onboardingTracker.getProgress();
 
         if (progress?.current_step === 'completed') {
+          try {
+            sessionStorage.setItem('reviewai_onboarding_completed_user', user.id);
+          } catch {}
           setOnboardingComplete(true);
           setCheckingOnboarding(false);
         } else {
+          try {
+            sessionStorage.removeItem('reviewai_onboarding_completed_user');
+          } catch {}
           // Redirect to onboarding if not complete
           router.push('/onboarding');
         }

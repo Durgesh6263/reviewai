@@ -31,6 +31,8 @@ interface Subscription {
   plan_name?: string;
   plan_version_id?: string;
   duration?: string;
+  duration_months?: number;
+  is_lifetime?: boolean;
   status: string;
   display_status?: string;
   is_active?: boolean;
@@ -153,6 +155,7 @@ export default function AdminSubscriptionsPage() {
   const [totalCount, setTotalCount] = useState(0);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'list' | 'requests' | 'overview' | 'plans'>('list');
+  const [configuredPlans, setConfiguredPlans] = useState<Array<{ id: string; name: string; is_active: boolean }>>([]);
 
   // Overview Tab: User Subscription Usage Search & Filters
   const [overviewSearch, setOverviewSearch] = useState('');
@@ -294,15 +297,19 @@ export default function AdminSubscriptionsPage() {
       if (appliedEndDate) statsParams.append('end_date', appliedEndDate);
       if (includeTestRevenue) statsParams.append('include_test', 'true');
 
-      const [subsResponse, statsResponse] = await Promise.all([
+      const [subsResponse, statsResponse, plansResponse] = await Promise.all([
         api.get<PaginatedResponse<Subscription>>(`/admin/subscriptions?${params.toString()}`),
         api.get<{ data: SubscriptionStats }>(`/admin/subscriptions/stats${statsParams.toString() ? '?' + statsParams.toString() : ''}`),
+        api.get<{ data: Array<{ id: string; name: string; is_active: boolean }> }>('/admin/plans').catch(() => ({ data: [] })),
       ]);
 
       setSubscriptions(subsResponse.data);
       setTotalPages(subsResponse.meta.total_pages);
       setTotalCount(subsResponse.meta.total);
       setStats(statsResponse.data);
+      if (Array.isArray(plansResponse?.data) && plansResponse.data.length > 0) {
+        setConfiguredPlans(plansResponse.data);
+      }
     } catch (error: any) {
       toast.error(error.response?.data?.message || 'Failed to load subscriptions');
     } finally {
@@ -875,9 +882,15 @@ export default function AdminSubscriptionsPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Plans</SelectItem>
-                      <SelectItem value="base">Base</SelectItem>
-                      <SelectItem value="pro">Pro</SelectItem>
-                      <SelectItem value="unlimited">Unlimited</SelectItem>
+                      {(configuredPlans.length > 0 ? configuredPlans : [
+                        { id: 'base', name: 'Base', is_active: true },
+                        { id: 'pro', name: 'Pro', is_active: true },
+                        { id: 'unlimited', name: 'Unlimited', is_active: true },
+                      ]).map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
                       <SelectItem value="free_trial">Free Trial</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1015,13 +1028,15 @@ export default function AdminSubscriptionsPage() {
 
                               {/* Expiry Date */}
                               <td className="px-4 py-3.5 text-secondary-600 dark:text-secondary-400 text-[11px] whitespace-nowrap">
-                                {u.expiry_date
-                                  ? new Date(u.expiry_date).toLocaleDateString(undefined, {
-                                      month: 'short',
-                                      day: 'numeric',
-                                      year: 'numeric',
-                                    })
-                                  : '-'}
+                                {u.duration === 'Lifetime'
+                                  ? 'No fixed expiry'
+                                  : u.expiry_date
+                                    ? new Date(u.expiry_date).toLocaleDateString(undefined, {
+                                        month: 'short',
+                                        day: 'numeric',
+                                        year: 'numeric',
+                                      })
+                                    : '-'}
                               </td>
                             </tr>
                           );
@@ -1148,7 +1163,9 @@ export default function AdminSubscriptionsPage() {
                                       )}
                                     </div>
                                     <p className="text-xs text-secondary-500">
-                                      {sub.duration ? sub.duration.replace('_', ' ') : '6 Months'}
+                                      {sub.is_lifetime || sub.duration === 'lifetime'
+                                        ? 'Lifetime Access'
+                                        : (sub.duration ? sub.duration.replace('_', ' ') : '6 Months')}
                                       {sub.plan_version_id && ` • ${sub.plan_version_id}`}
                                     </p>
                                     {sub.razorpay_payment_id && (
@@ -1176,13 +1193,17 @@ export default function AdminSubscriptionsPage() {
                                 </td>
                                 <td className="px-4 py-4 text-xs">
                                   <div className="font-medium text-secondary-900 dark:text-white">
-                                    {formatDate(sub.current_period_start || sub.start_date || '')} – {formatDate(sub.current_period_end || sub.end_date || '')}
+                                    {sub.is_lifetime || sub.duration === 'lifetime'
+                                      ? `${formatDate(sub.current_period_start || sub.start_date || '')} – Lifetime`
+                                      : `${formatDate(sub.current_period_start || sub.start_date || '')} – ${formatDate(sub.current_period_end || sub.end_date || '')}`}
                                   </div>
                                   <div className="text-[11px] text-primary-600 dark:text-primary-400 mt-0.5 font-medium">
                                     Reset: {sub.next_monthly_reset ? formatDate(sub.next_monthly_reset) : 'None'}
                                   </div>
                                   <div className="text-[10px] text-secondary-500 mt-0.5">
-                                    Expiry: {formatDate(sub.end_date || sub.current_period_end || '')} ({daysLeft > 0 ? `${daysLeft}d left` : 'Expired'})
+                                    {sub.is_lifetime || sub.duration === 'lifetime'
+                                      ? 'Expiry: No fixed expiry'
+                                      : `Expiry: ${formatDate(sub.end_date || sub.current_period_end || '')} (${daysLeft > 0 ? `${daysLeft}d left` : 'Expired'})`}
                                   </div>
                                 </td>
                                 <td className="px-4 py-4 text-xs font-mono">
@@ -1224,18 +1245,23 @@ export default function AdminSubscriptionsPage() {
                                         </Link>
                                       </DropdownMenuItem>
                                       <DropdownMenuSeparator />
-                                      <DropdownMenuItem onClick={() => handlePlanChange(sub.id, 'free')} disabled={updatingId === sub.id || sub.plan === 'free'} className="flex items-center gap-2">
-                                        <CreditCard className="h-4 w-4" /> Change to Free
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem onClick={() => handlePlanChange(sub.id, 'starter')} disabled={updatingId === sub.id || sub.plan === 'starter'} className="flex items-center gap-2">
-                                        <CreditCard className="h-4 w-4" /> Change to Starter
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem onClick={() => handlePlanChange(sub.id, 'professional')} disabled={updatingId === sub.id || sub.plan === 'professional'} className="flex items-center gap-2">
-                                        <CreditCard className="h-4 w-4" /> Change to Professional
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem onClick={() => handlePlanChange(sub.id, 'enterprise')} disabled={updatingId === sub.id || sub.plan === 'enterprise'} className="flex items-center gap-2">
-                                        <CreditCard className="h-4 w-4" /> Change to Enterprise
-                                      </DropdownMenuItem>
+                                      {(configuredPlans.filter(p => p.is_active).length > 0
+                                        ? configuredPlans.filter(p => p.is_active)
+                                        : [
+                                            { id: 'base', name: 'Base', is_active: true },
+                                            { id: 'pro', name: 'Pro', is_active: true },
+                                            { id: 'unlimited', name: 'Unlimited', is_active: true },
+                                          ]
+                                      ).map((p) => (
+                                        <DropdownMenuItem
+                                          key={p.id}
+                                          onClick={() => handlePlanChange(sub.id, p.id)}
+                                          disabled={updatingId === sub.id || sub.plan === p.id}
+                                          className="flex items-center gap-2"
+                                        >
+                                          <CreditCard className="h-4 w-4" /> Change to {p.name}
+                                        </DropdownMenuItem>
+                                      ))}
                                       <DropdownMenuSeparator />
                                       {sub.status === 'canceled' && sub.cancel_at_period_end ? (
                                         <DropdownMenuItem onClick={() => handleReactivate(sub.id, sub.business_name)} disabled={updatingId === sub.id} className="flex items-center gap-2">

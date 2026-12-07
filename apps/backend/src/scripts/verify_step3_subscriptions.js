@@ -1,6 +1,16 @@
+const path = require('path');
+try {
+  const dotenv = require('dotenv');
+  dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
+  dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+} catch {}
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = '[REDACTED_JWT_SECRET]';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  console.error('Error: JWT_SECRET environment variable is required.');
+  process.exit(1);
+}
 
 // Generate admin token
 const adminToken = jwt.sign(

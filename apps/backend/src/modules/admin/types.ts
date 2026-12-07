@@ -300,6 +300,8 @@ export const AdminSubscriptionSchema = z.object({
   start_date: z.string().optional(),
   end_date: z.string().optional(),
   duration_months: z.number().optional(),
+  duration_key: z.string().optional(),
+  is_lifetime: z.boolean().optional(),
   price_paid: z.number().optional(),
   raw_status: z.string().optional(),
   display_status: z.string().optional(),
@@ -329,6 +331,8 @@ export const AdminSubscriptionListQuerySchema = z.object({
 export const AdminSubscriptionUpdateSchema = z.object({
   plan: z.string().optional(),
   duration_months: z.coerce.number().optional(),
+  duration_key: z.string().optional(),
+  is_lifetime: z.boolean().optional(),
   version_number: z.coerce.number().optional(),
   monthly_qr_limit: z.coerce.number().optional(),
   monthly_ai_limit: z.coerce.number().optional(),

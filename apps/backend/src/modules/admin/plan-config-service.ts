@@ -11,11 +11,15 @@ import { supabaseAdmin } from '../../config/supabase';
 import { logger } from '../../shared/logger';
 import { ValidationError, NotFoundError, ConflictError } from '../../shared/exceptions';
 
-export type PlanDurationKey = '1_month' | '6_months' | '12_months';
+export type PlanDurationKey = string;
 export type VersionStatus = 'draft' | 'active' | 'archived';
 
 export interface DurationOffering {
-  duration_months: number;
+  key?: string;
+  label?: string;
+  duration_months: number; // >= 1 for fixed months, 0 for lifetime
+  is_lifetime?: boolean;
+  is_enabled?: boolean;
   price_inr: number;
   monthly_qr_quota: number; // -1 = unlimited
   monthly_ai_quota: number; // -1 = unlimited
@@ -23,7 +27,7 @@ export interface DurationOffering {
   monthly_ai_limit?: number; // alias
   allocated_qr_quota?: number; // legacy alias for backward compatibility
   allocated_ai_quota?: number; // legacy alias for backward compatibility
-  max_qr_codes: number;
+  max_qr_codes: number; // -1 = unlimited
 }
 
 export interface PlanVersion {
@@ -120,7 +124,11 @@ export class PlanConfigService {
             published_at: timestamp,
             durations: {
               '1_month': {
+                key: '1_month',
+                label: '1 Month',
                 duration_months: 1,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 499,
                 monthly_qr_quota: 200,
                 monthly_ai_quota: 100,
@@ -131,7 +139,11 @@ export class PlanConfigService {
                 max_qr_codes: 1,
               },
               '6_months': {
+                key: '6_months',
+                label: '6 Months',
                 duration_months: 6,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 2499,
                 monthly_qr_quota: 200,
                 monthly_ai_quota: 100,
@@ -142,7 +154,11 @@ export class PlanConfigService {
                 max_qr_codes: 5,
               },
               '12_months': {
+                key: '12_months',
+                label: '12 Months',
                 duration_months: 12,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 4499,
                 monthly_qr_quota: 200,
                 monthly_ai_quota: 100,
@@ -180,7 +196,11 @@ export class PlanConfigService {
             published_at: timestamp,
             durations: {
               '1_month': {
+                key: '1_month',
+                label: '1 Month',
                 duration_months: 1,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 1499,
                 monthly_qr_quota: 1000,
                 monthly_ai_quota: 500,
@@ -191,7 +211,11 @@ export class PlanConfigService {
                 max_qr_codes: 5,
               },
               '6_months': {
+                key: '6_months',
+                label: '6 Months',
                 duration_months: 6,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 7499,
                 monthly_qr_quota: 1000,
                 monthly_ai_quota: 500,
@@ -202,7 +226,11 @@ export class PlanConfigService {
                 max_qr_codes: 15,
               },
               '12_months': {
+                key: '12_months',
+                label: '12 Months',
                 duration_months: 12,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 12999,
                 monthly_qr_quota: 1000,
                 monthly_ai_quota: 500,
@@ -240,7 +268,11 @@ export class PlanConfigService {
             published_at: timestamp,
             durations: {
               '1_month': {
+                key: '1_month',
+                label: '1 Month',
                 duration_months: 1,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 2999,
                 monthly_qr_quota: -1,
                 monthly_ai_quota: -1,
@@ -251,7 +283,11 @@ export class PlanConfigService {
                 max_qr_codes: 999,
               },
               '6_months': {
+                key: '6_months',
+                label: '6 Months',
                 duration_months: 6,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 14999,
                 monthly_qr_quota: -1,
                 monthly_ai_quota: -1,
@@ -262,7 +298,11 @@ export class PlanConfigService {
                 max_qr_codes: 999,
               },
               '12_months': {
+                key: '12_months',
+                label: '12 Months',
                 duration_months: 12,
+                is_lifetime: false,
+                is_enabled: true,
                 price_inr: 24999,
                 monthly_qr_quota: -1,
                 monthly_ai_quota: -1,
@@ -354,12 +394,31 @@ export class PlanConfigService {
               updated = true;
             }
             if (v.durations) {
-              for (const durKey of ['1_month', '6_months', '12_months'] as PlanDurationKey[]) {
-                const off = v.durations[durKey];
+              for (const [durKey, off] of Object.entries(v.durations)) {
                 if (off) {
+                  const isLifetime = Boolean(off.is_lifetime || durKey === 'lifetime' || off.duration_months === 0 || off.duration_months === -1);
+                  const durMonths = isLifetime ? 0 : Number(off.duration_months);
+                  const expectedKey = isLifetime ? 'lifetime' : (off.key || durKey);
+                  const expectedLabel = off.label || (isLifetime ? 'Lifetime Access' : `${durMonths} ${durMonths === 1 ? 'Month' : 'Months'}`);
+                  const expectedEnabled = off.is_enabled !== undefined ? Boolean(off.is_enabled) : true;
                   const qr = off.monthly_qr_quota ?? off.monthly_qr_limit ?? off.allocated_qr_quota;
                   const ai = off.monthly_ai_quota ?? off.monthly_ai_limit ?? off.allocated_ai_quota;
-                  if (off.monthly_qr_quota !== qr || off.monthly_ai_quota !== ai || off.monthly_qr_limit !== qr || off.monthly_ai_limit !== ai) {
+                  if (
+                    off.monthly_qr_quota !== qr ||
+                    off.monthly_ai_quota !== ai ||
+                    off.monthly_qr_limit !== qr ||
+                    off.monthly_ai_limit !== ai ||
+                    off.is_lifetime !== isLifetime ||
+                    off.duration_months !== durMonths ||
+                    off.key !== expectedKey ||
+                    off.label !== expectedLabel ||
+                    off.is_enabled !== expectedEnabled
+                  ) {
+                    off.key = expectedKey;
+                    off.label = expectedLabel;
+                    off.is_lifetime = isLifetime;
+                    off.duration_months = durMonths;
+                    off.is_enabled = expectedEnabled;
                     off.monthly_qr_quota = qr;
                     off.monthly_qr_limit = qr;
                     off.allocated_qr_quota = qr;
@@ -420,6 +479,21 @@ export class PlanConfigService {
         const versionNumber = activeVersion ? activeVersion.version_number : 1;
         const planVersionId = `${p.id}_v${versionNumber}`;
 
+        // Only expose enabled duration offerings to public/client catalog, sorted deterministically
+        const rawDurations = activeVersion?.durations || {};
+        const sortedEntries = Object.entries(rawDurations)
+          .filter(([, off]) => off && off.is_enabled !== false)
+          .sort(([, a], [, b]) => {
+            const aOrder = a.is_lifetime ? Number.MAX_SAFE_INTEGER : (a.duration_months || 0);
+            const bOrder = b.is_lifetime ? Number.MAX_SAFE_INTEGER : (b.duration_months || 0);
+            return aOrder - bOrder;
+          });
+
+        const enabledDurations: Record<PlanDurationKey, DurationOffering> = {};
+        for (const [k, off] of sortedEntries) {
+          enabledDurations[k] = off;
+        }
+
         return {
           id: p.id,
           name: p.name,
@@ -428,17 +502,68 @@ export class PlanConfigService {
           features: p.features,
           version_number: versionNumber,
           plan_version_id: planVersionId,
-          durations: activeVersion ? activeVersion.durations : ({} as Record<PlanDurationKey, DurationOffering>),
+          durations: enabledDurations,
         };
       })
+      .filter(p => Object.keys(p.durations).length > 0)
       .sort((a, b) => a.display_order - b.display_order);
 
     return { plans: activePlans, trial };
   }
 
   /**
+   * Resolve a duration offering from a plan version's durations map by key, lifetime flag, or months.
+   */
+  resolveDurationOffering(
+    durations: Record<string, DurationOffering> | undefined,
+    durationMonths?: number,
+    durationKey?: string,
+    isLifetime?: boolean
+  ): { key: string; offering: DurationOffering } | null {
+    if (!durations || typeof durations !== 'object') return null;
+
+    if (durationKey && durations[durationKey]) {
+      return { key: durationKey, offering: durations[durationKey] };
+    }
+
+    const wantLifetime = Boolean(isLifetime || durationKey === 'lifetime' || durationMonths === 0 || durationMonths === -1);
+    if (wantLifetime) {
+      if (durations['lifetime']) {
+        return { key: 'lifetime', offering: durations['lifetime'] };
+      }
+      for (const [k, off] of Object.entries(durations)) {
+        if (off && (off.is_lifetime || k === 'lifetime' || off.duration_months === 0)) {
+          return { key: k, offering: off };
+        }
+      }
+    }
+
+    if (typeof durationMonths === 'number' && durationMonths > 0) {
+      const singularOrPluralKey = durationMonths === 1 ? '1_month' : `${durationMonths}_months`;
+      if (durations[singularOrPluralKey]) {
+        return { key: singularOrPluralKey, offering: durations[singularOrPluralKey] };
+      }
+      const altKey = `${durationMonths}_month`;
+      if (durations[altKey]) {
+        return { key: altKey, offering: durations[altKey] };
+      }
+      const altPluralKey = `${durationMonths}_months`;
+      if (durations[altPluralKey]) {
+        return { key: altPluralKey, offering: durations[altPluralKey] };
+      }
+      for (const [k, off] of Object.entries(durations)) {
+        if (off && !off.is_lifetime && Number(off.duration_months) === durationMonths) {
+          return { key: k, offering: off };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * Update plan metadata (name, description, features, display_order, is_active, durations).
-   * Authoritatively updates plan definitions in the database.
+   * Supports in-place updates as well as creating & publishing a new version atomically so historical snapshots remain intact.
    */
   async updatePlanMetadata(
     planId: string,
@@ -448,7 +573,12 @@ export class PlanConfigService {
       display_order?: number;
       is_active?: boolean;
       features?: Record<string, boolean>;
+      replace_features?: boolean;
       durations?: Record<PlanDurationKey, DurationOffering>;
+      replace_durations?: boolean;
+      create_new_version?: boolean;
+      publish_immediately?: boolean;
+      change_notes?: string;
     },
     adminUserId: string = 'admin'
   ): Promise<PlanDefinition> {
@@ -460,16 +590,94 @@ export class PlanConfigService {
 
     const oldPlan = JSON.parse(JSON.stringify(plans[planIndex]));
 
-    if (updates.name !== undefined) plans[planIndex].name = updates.name.trim();
-    if (updates.description !== undefined) plans[planIndex].description = updates.description.trim();
-    if (updates.display_order !== undefined) plans[planIndex].display_order = updates.display_order;
-    if (updates.is_active !== undefined) plans[planIndex].is_active = updates.is_active;
-    if (updates.features !== undefined) plans[planIndex].features = { ...plans[planIndex].features, ...updates.features };
+    if (updates.name !== undefined) {
+      if (typeof updates.name !== 'string' || !updates.name.trim()) {
+        throw new ValidationError('Plan name is required and cannot be empty');
+      }
+      const cleanName = updates.name.trim();
+      const duplicateName = plans.some(
+        (p, idx) => idx !== planIndex && p.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (duplicateName) {
+        throw new ValidationError(`Another plan with name '${cleanName}' already exists`);
+      }
+      plans[planIndex].name = cleanName;
+    }
+
+    if (updates.description !== undefined) {
+      if (typeof updates.description !== 'string') {
+        throw new ValidationError('Plan description must be a string');
+      }
+      plans[planIndex].description = updates.description.trim();
+    }
+
+    if (updates.display_order !== undefined) {
+      if (typeof updates.display_order !== 'number' || !Number.isInteger(updates.display_order) || updates.display_order < 0) {
+        throw new ValidationError('Display order must be a non-negative integer');
+      }
+      plans[planIndex].display_order = updates.display_order;
+    }
+
+    if (updates.is_active !== undefined) {
+      if (typeof updates.is_active !== 'boolean') {
+        throw new ValidationError('is_active must be a boolean');
+      }
+      plans[planIndex].is_active = updates.is_active;
+    }
+
+    if (updates.features !== undefined) {
+      if (!updates.features || typeof updates.features !== 'object' || Array.isArray(updates.features)) {
+        throw new ValidationError('Plan features must be a key-value map of boolean permissions');
+      }
+      const validatedFeatures: Record<string, boolean> = {};
+      for (const [fKey, fVal] of Object.entries(updates.features)) {
+        const cleanKey = fKey.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+        if (!cleanKey) continue;
+        if (typeof fVal !== 'boolean') {
+          throw new ValidationError(`Feature permission '${fKey}' must be a boolean`);
+        }
+        validatedFeatures[cleanKey] = fVal;
+      }
+      plans[planIndex].features = updates.replace_features
+        ? validatedFeatures
+        : { ...plans[planIndex].features, ...validatedFeatures };
+    }
+
     if (updates.durations !== undefined) {
-      this.validateDurationOfferings(updates.durations);
-      const activeVer = plans[planIndex].versions?.find(v => v.status === 'active') || plans[planIndex].versions?.[0];
-      if (activeVer) {
-        activeVer.durations = { ...activeVer.durations, ...updates.durations };
+      const normalizedDurations = this.validateDurationOfferings(updates.durations);
+      if (updates.create_new_version) {
+        const currentVersions = plans[planIndex].versions || [];
+        const highestVer = currentVersions.reduce((max, v) => Math.max(max, v.version_number || 0), 0);
+        const newVersionNumber = highestVer + 1;
+        const now = new Date().toISOString();
+        const publishNow = updates.publish_immediately !== false;
+
+        if (publishNow) {
+          currentVersions.forEach(v => {
+            if (v.status === 'active') {
+              v.status = 'archived';
+              v.archived_at = now;
+            }
+          });
+        }
+
+        currentVersions.unshift({
+          version_number: newVersionNumber,
+          status: publishNow ? 'active' : 'draft',
+          created_at: now,
+          created_by: adminUserId,
+          published_at: publishNow ? now : undefined,
+          change_notes: updates.change_notes?.trim() || 'Updated plan offerings from admin panel',
+          durations: normalizedDurations,
+        });
+        plans[planIndex].versions = currentVersions;
+      } else {
+        const activeVer = plans[planIndex].versions?.find(v => v.status === 'active') || plans[planIndex].versions?.[0];
+        if (activeVer) {
+          activeVer.durations = updates.replace_durations
+            ? normalizedDurations
+            : { ...activeVer.durations, ...normalizedDurations };
+        }
       }
     }
 
@@ -501,7 +709,7 @@ export class PlanConfigService {
     },
     adminUserId: string = 'admin'
   ): Promise<PlanVersion> {
-    this.validateDurationOfferings(params.durations);
+    const normalizedDurations = this.validateDurationOfferings(params.durations);
 
     const plans = await this.getPlans(true);
     const planIndex = plans.findIndex(p => p.id === planId);
@@ -521,7 +729,7 @@ export class PlanConfigService {
       created_by: adminUserId,
       published_at: params.publishImmediately ? now : undefined,
       change_notes: params.change_notes,
-      durations: params.durations,
+      durations: normalizedDurations,
     };
 
     if (params.publishImmediately) {
@@ -679,14 +887,18 @@ export class PlanConfigService {
     }
 
     if (!params.durations || typeof params.durations !== 'object') {
-      throw new ValidationError('Duration offerings are required for 1, 6, and 12 months');
+      throw new ValidationError('At least one duration offering is required');
     }
 
-    // Validate duration offerings (ensures non-negative prices, valid monthly limits, max QR codes >= 1)
-    this.validateDurationOfferings(params.durations);
+    // Validate duration offerings (supports custom months, lifetime, finite/unlimited quotas and max QR codes)
+    const normalizedDurations = this.validateDurationOfferings(params.durations);
+
+    if (params.display_order !== undefined && (!Number.isInteger(params.display_order) || params.display_order < 0)) {
+      throw new ValidationError('Display order must be a non-negative integer');
+    }
 
     const highestDisplayOrder = plans.reduce((max, p) => Math.max(max, p.display_order || 0), 0);
-    const displayOrder = typeof params.display_order === 'number' && params.display_order > 0
+    const displayOrder = typeof params.display_order === 'number' && params.display_order >= 0
       ? params.display_order
       : highestDisplayOrder + 1;
 
@@ -708,7 +920,7 @@ export class PlanConfigService {
       created_by: adminUserId,
       published_at: now,
       change_notes: 'Initial plan creation',
-      durations: params.durations,
+      durations: normalizedDurations,
     };
 
     const newPlan: PlanDefinition = {
@@ -1300,42 +1512,98 @@ export class PlanConfigService {
 
   // --- Helpers ---
 
-  private validateDurationOfferings(durations: Record<PlanDurationKey, DurationOffering>) {
-    const requiredKeys: PlanDurationKey[] = ['1_month', '6_months', '12_months'];
-    for (const key of requiredKeys) {
-      const offering = durations[key];
-      if (!offering) {
-        throw new ValidationError(`Missing duration offering for '${key}'`);
+  private validateDurationOfferings(durations: Record<PlanDurationKey, DurationOffering>): Record<PlanDurationKey, DurationOffering> {
+    if (!durations || typeof durations !== 'object' || Array.isArray(durations)) {
+      throw new ValidationError('Duration offerings must be a non-empty map');
+    }
+
+    const entries = Object.entries(durations);
+    if (entries.length === 0) {
+      throw new ValidationError('At least one duration offering is required');
+    }
+
+    const normalized: Record<PlanDurationKey, DurationOffering> = {};
+    const seenDurations = new Set<string>();
+
+    for (const [rawKey, rawOffering] of entries) {
+      if (!rawOffering || typeof rawOffering !== 'object') {
+        throw new ValidationError(`Invalid duration offering for '${rawKey}'`);
       }
-      if (typeof offering.duration_months !== 'number' || offering.duration_months <= 0) {
-        throw new ValidationError(`Invalid duration_months for '${key}': must be > 0`);
+
+      const offering = { ...rawOffering };
+      const isLifetime = Boolean(
+        offering.is_lifetime ||
+        rawKey.toLowerCase() === 'lifetime' ||
+        offering.duration_months === 0 ||
+        offering.duration_months === -1
+      );
+
+      let durationMonths: number;
+      let canonicalKey: string;
+      let dedupeToken: string;
+
+      if (isLifetime) {
+        durationMonths = 0;
+        canonicalKey = 'lifetime';
+        dedupeToken = 'lifetime';
+      } else {
+        durationMonths = Number(offering.duration_months);
+        if (!Number.isInteger(durationMonths) || durationMonths < 1 || durationMonths > 1200) {
+          throw new ValidationError(`Invalid duration_months for '${rawKey}': must be an integer between 1 and 1200 months (or lifetime)`);
+        }
+        canonicalKey = durationMonths === 1 ? '1_month' : `${durationMonths}_months`;
+        dedupeToken = `months_${durationMonths}`;
       }
-      if (typeof offering.price_inr !== 'number' || offering.price_inr < 0) {
-        throw new ValidationError(`Invalid price_inr for '${key}': must be >= 0`);
+
+      if (seenDurations.has(dedupeToken)) {
+        throw new ValidationError(`Duplicate duration offering detected for '${isLifetime ? 'Lifetime Access' : `${durationMonths} months`}'`);
+      }
+      seenDurations.add(dedupeToken);
+
+      if (typeof offering.price_inr !== 'number' || !Number.isFinite(offering.price_inr) || offering.price_inr < 0) {
+        throw new ValidationError(`Invalid price_inr for '${canonicalKey}': must be a number >= 0`);
       }
 
       // Monthly QR limit validation (integer >= 0 or -1 for unlimited)
       const qrQuota = offering.monthly_qr_quota ?? offering.monthly_qr_limit ?? offering.allocated_qr_quota;
       if (typeof qrQuota !== 'number' || !Number.isInteger(qrQuota) || (qrQuota < 0 && qrQuota !== -1)) {
-        throw new ValidationError(`Invalid Monthly QR Limit for '${key}': must be an integer >= 0 or -1 (unlimited)`);
+        throw new ValidationError(`Invalid Monthly QR Limit for '${canonicalKey}': must be an integer >= 0 or -1 (unlimited)`);
       }
-      offering.monthly_qr_quota = qrQuota;
-      offering.monthly_qr_limit = qrQuota;
-      offering.allocated_qr_quota = qrQuota;
 
       // Monthly AI limit validation (integer >= 0 or -1 for unlimited)
       const aiQuota = offering.monthly_ai_quota ?? offering.monthly_ai_limit ?? offering.allocated_ai_quota;
       if (typeof aiQuota !== 'number' || !Number.isInteger(aiQuota) || (aiQuota < 0 && aiQuota !== -1)) {
-        throw new ValidationError(`Invalid Monthly AI Limit for '${key}': must be an integer >= 0 or -1 (unlimited)`);
+        throw new ValidationError(`Invalid Monthly AI Limit for '${canonicalKey}': must be an integer >= 0 or -1 (unlimited)`);
       }
-      offering.monthly_ai_quota = aiQuota;
-      offering.monthly_ai_limit = aiQuota;
-      offering.allocated_ai_quota = aiQuota;
 
-      if (typeof offering.max_qr_codes !== 'number' || offering.max_qr_codes < 0) {
-        throw new ValidationError(`Invalid max_qr_codes for '${key}': must be >= 0`);
+      const maxQrCodes = Number(offering.max_qr_codes);
+      if (!Number.isInteger(maxQrCodes) || (maxQrCodes < 0 && maxQrCodes !== -1)) {
+        throw new ValidationError(`Invalid max_qr_codes for '${canonicalKey}': must be an integer >= 0 or -1 (unlimited)`);
       }
+
+      const isEnabled = offering.is_enabled !== undefined ? Boolean(offering.is_enabled) : true;
+      const label = (typeof offering.label === 'string' && offering.label.trim())
+        ? offering.label.trim()
+        : (isLifetime ? 'Lifetime Access' : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`);
+
+      normalized[canonicalKey] = {
+        key: canonicalKey,
+        label,
+        duration_months: durationMonths,
+        is_lifetime: isLifetime,
+        is_enabled: isEnabled,
+        price_inr: offering.price_inr,
+        monthly_qr_quota: qrQuota,
+        monthly_qr_limit: qrQuota,
+        allocated_qr_quota: qrQuota,
+        monthly_ai_quota: aiQuota,
+        monthly_ai_limit: aiQuota,
+        allocated_ai_quota: aiQuota,
+        max_qr_codes: maxQrCodes,
+      };
     }
+
+    return normalized;
   }
 
   private async savePlansToSettings(plans: PlanDefinition[]) {

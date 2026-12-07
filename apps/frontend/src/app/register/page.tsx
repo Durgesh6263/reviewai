@@ -8,6 +8,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Mail, Lock, Eye, EyeOff, User, Building, Loader2, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
+import { warmUpHostedBackend } from '@/lib/backend-warmup';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -76,9 +77,8 @@ function RegisterForm() {
 
   const strength = [hasMinLength, hasUpper, hasLower, hasNumber, hasSpecial].filter(Boolean).length;
 
-  // Proactively warm up backend service if asleep on free-tier hosting
   useEffect(() => {
-    fetch('/api/backend/health', { method: 'GET' }).catch(() => {});
+    warmUpHostedBackend();
   }, []);
 
   const onSubmit = async (data: RegisterForm) => {

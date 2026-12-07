@@ -35,3 +35,7 @@ test-*.js
 *.key
 *.cert
 
+# Local Claude configuration
+.claude/settings.local.json
+.claude/*.local.json
+
