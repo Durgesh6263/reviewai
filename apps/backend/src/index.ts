@@ -138,6 +138,7 @@ app.use(compression());
 app.use(express.json({
   limit: '10mb',
   verify: (req: any, _res, buf) => {
+    req.rawBodyBuffer = Buffer.from(buf);
     req.rawBody = buf.toString('utf8');
   },
 }));
@@ -236,15 +237,31 @@ async function checkExternalDependencies(): Promise<Record<string, { healthy: bo
   }
 
   // Check Gemini
-  if (process.env.GEMINI_API_KEY) {
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    const geminiKey = process.env.GEMINI_API_KEY.trim();
     const start = Date.now();
     try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}`, {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': geminiKey },
         signal: AbortSignal.timeout(5000),
       });
-      results.gemini = { healthy: response.ok, latency: Date.now() - start, error: response.ok ? undefined : `HTTP ${response.status}` };
+      if (response.ok) {
+        results.gemini = { healthy: true, latency: Date.now() - start };
+      } else {
+        const errorBody = await response.json().catch(() => ({})) as {
+          error?: { status?: string; message?: string };
+        };
+        const rawDetail = [errorBody.error?.status, errorBody.error?.message].filter(Boolean).join(': ');
+        const sanitizedDetail = rawDetail ? rawDetail.split(geminiKey).join('[REDACTED]') : '';
+        results.gemini = {
+          healthy: false,
+          latency: Date.now() - start,
+          error: sanitizedDetail ? `HTTP ${response.status} (${sanitizedDetail})` : `HTTP ${response.status}`,
+        };
+      }
     } catch (error) {
-      results.gemini = { healthy: false, latency: Date.now() - start, error: (error as Error).message };
+      const msg = ((error as Error).message || 'Unknown error').split(geminiKey).join('[REDACTED]');
+      results.gemini = { healthy: false, latency: Date.now() - start, error: msg };
     }
   } else {
     results.gemini = { healthy: true, error: 'not configured' };
@@ -293,8 +310,28 @@ const handleHealthReady = async (_req: Request, res: Response) => {
     checkExternalDependencies(),
   ]);
 
-  // Ready requires database + critical dependencies (Stripe for payments)
-  const criticalDepsHealthy = dbHealth.healthy && externalDeps.stripe?.healthy;
+  // Ready requires database + configured active payment provider (Stripe only if explicitly enabled; otherwise Razorpay)
+  const stripeBillingEnabled = process.env.FEATURE_STRIPE_BILLING === 'true';
+  const insecureRazorpayValues = new Set([
+    'rzp_test_reviewai_dev',
+    'rzp_secret_reviewai_dev_123',
+    'rzp_whsec_reviewai_dev_123',
+  ]);
+  const rzpKeyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+  const rzpKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  const rzpWebhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+  const razorpayConfigured = Boolean(
+    rzpKeyId &&
+    rzpKeySecret &&
+    rzpWebhookSecret &&
+    !insecureRazorpayValues.has(rzpKeyId) &&
+    !insecureRazorpayValues.has(rzpKeySecret) &&
+    !insecureRazorpayValues.has(rzpWebhookSecret)
+  );
+  const paymentHealthy = stripeBillingEnabled
+    ? Boolean(externalDeps.stripe?.healthy)
+    : razorpayConfigured;
+  const criticalDepsHealthy = dbHealth.healthy && paymentHealthy;
 
   if (!criticalDepsHealthy) {
     return res.status(503).json({
@@ -375,18 +412,23 @@ const qrService = new QRService(supabaseAdmin);
 const qrController = new QRController(qrService);
 
 // Review module
+const preferredAiProvider =
+  process.env.DEFAULT_AI_PROVIDER === 'gemini' || process.env.DEFAULT_AI_PROVIDER === 'openai'
+    ? process.env.DEFAULT_AI_PROVIDER
+    : undefined;
+
 const aiFactory = new AIProviderFactory({
-  openai: process.env.OPENAI_API_KEY ? {
-    apiKey: process.env.OPENAI_API_KEY,
+  openai: process.env.OPENAI_API_KEY?.trim() ? {
+    apiKey: process.env.OPENAI_API_KEY.trim(),
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
     organizationId: process.env.OPENAI_ORG_ID,
   } : undefined,
-  gemini: process.env.GEMINI_API_KEY ? {
-    apiKey: process.env.GEMINI_API_KEY,
-    model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
-    organizationId: process.env.GEMINI_BASE_URL,
+  gemini: process.env.GEMINI_API_KEY?.trim() ? {
+    apiKey: process.env.GEMINI_API_KEY.trim(),
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    baseURL: process.env.GEMINI_BASE_URL,
   } : undefined,
-});
+}, preferredAiProvider);
 const reviewService = new ReviewService(supabaseAdmin, aiFactory);
 const reviewController = new ReviewController(reviewService);
 

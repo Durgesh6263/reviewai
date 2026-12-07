@@ -37,9 +37,9 @@ const envSchema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PUBLISHABLE_KEY: z.string().optional(),
-  RAZORPAY_KEY_ID: z.string().default('rzp_test_reviewai_dev'),
-  RAZORPAY_KEY_SECRET: z.string().default('rzp_secret_reviewai_dev_123'),
-  RAZORPAY_WEBHOOK_SECRET: z.string().default('rzp_whsec_reviewai_dev_123'),
+  RAZORPAY_KEY_ID: z.string().optional(),
+  RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
 
   // Email (optional in dev)
   RESEND_API_KEY: z.string().optional(),
@@ -89,6 +89,24 @@ export function validateEnvironment(): EnvConfig {
     if (!env.OPENAI_API_KEY && !env.GEMINI_API_KEY) {
       productionErrors.push('  - At least one AI provider key (OPENAI_API_KEY or GEMINI_API_KEY) must be set in production.');
     }
+
+    const insecureRazorpayDefaults = new Set([
+      'rzp_test_reviewai_dev',
+      'rzp_secret_reviewai_dev_123',
+      'rzp_whsec_reviewai_dev_123',
+    ]);
+    if (!env.RAZORPAY_KEY_ID?.trim() || insecureRazorpayDefaults.has(env.RAZORPAY_KEY_ID.trim())) {
+      productionErrors.push('  - RAZORPAY_KEY_ID must be set to a valid non-default credential in production.');
+    } else if (env.RAZORPAY_KEY_ID.trim().startsWith('rzp_test_')) {
+      logger.warn('Warning: RAZORPAY_KEY_ID starts with rzp_test_ in production mode.');
+    }
+    if (!env.RAZORPAY_KEY_SECRET?.trim() || insecureRazorpayDefaults.has(env.RAZORPAY_KEY_SECRET.trim())) {
+      productionErrors.push('  - RAZORPAY_KEY_SECRET must be set to a valid non-default secret in production.');
+    }
+    if (!env.RAZORPAY_WEBHOOK_SECRET?.trim() || insecureRazorpayDefaults.has(env.RAZORPAY_WEBHOOK_SECRET.trim())) {
+      productionErrors.push('  - RAZORPAY_WEBHOOK_SECRET must be set to a valid non-default secret in production.');
+    }
+
     if (env.FRONTEND_URL.includes('localhost')) {
       logger.warn('Warning: FRONTEND_URL is set to localhost in production mode.');
     }

@@ -12,10 +12,79 @@ export class GeminiProvider implements ReviewAIProvider {
   private model: string;
   private baseURL: string;
 
+  private static readonly TRANSIENT_STATUS_CODES = new Set([429, 503]);
+  private static readonly MAX_RETRIES = 2;
+  private static readonly REQUEST_TIMEOUT_MS = 15000;
+
   constructor(config: AIProviderConfig) {
-    this.apiKey = config.apiKey || '';
-    this.model = config.model || 'gemini-flash-latest';
-    this.baseURL = config.baseURL || 'https://generativelanguage.googleapis.com/v1beta';
+    this.apiKey = (config.apiKey || '').trim();
+    this.model = (config.model || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
+    this.baseURL = (config.baseURL || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
+  }
+
+  private sanitizeErrorText(text: string): string {
+    return this.apiKey ? text.split(this.apiKey).join('[REDACTED]') : text;
+  }
+
+  private getRetryDelayMs(attempt: number, retryAfterHeader: string | null): number {
+    if (retryAfterHeader) {
+      const parsedSeconds = Number(retryAfterHeader);
+      if (Number.isFinite(parsedSeconds) && parsedSeconds >= 0) {
+        return Math.min(Math.round(parsedSeconds * 1000), 5000);
+      }
+    }
+    const baseMs = 500 * Math.pow(2, attempt);
+    const jitterMs = Math.floor(Math.random() * 250);
+    return Math.min(baseMs + jitterMs, 4000);
+  }
+
+  private async postGenerateContentWithRetry(url: string, body: string): Promise<Response> {
+    let lastError: Error | undefined;
+
+    for (let attempt = 0; attempt <= GeminiProvider.MAX_RETRIES; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey,
+          },
+          body,
+          signal: AbortSignal.timeout(GeminiProvider.REQUEST_TIMEOUT_MS),
+        });
+      } catch (err) {
+        const message = this.sanitizeErrorText((err as Error).message || 'Unknown Gemini request error');
+        const wrapped = new Error(`Gemini request error: ${message}`);
+        lastError = wrapped;
+        if (attempt === GeminiProvider.MAX_RETRIES) {
+          throw wrapped;
+        }
+        await new Promise((resolve) => setTimeout(resolve, this.getRetryDelayMs(attempt, null)));
+        continue;
+      }
+
+      if (response.ok) {
+        return response;
+      }
+
+      const errorBody = await response.json().catch(() => ({})) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      const apiStatus = errorBody.error?.status ? ` ${errorBody.error.status}` : '';
+      const apiMessage = this.sanitizeErrorText(errorBody.error?.message || response.statusText);
+      const error = new Error(`Gemini API error: ${response.status}${apiStatus} - ${apiMessage}`);
+
+      if (!GeminiProvider.TRANSIENT_STATUS_CODES.has(response.status) || attempt === GeminiProvider.MAX_RETRIES) {
+        throw error;
+      }
+
+      lastError = error;
+      const delayMs = this.getRetryDelayMs(attempt, response.headers.get('retry-after'));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
+    throw lastError || new Error('Gemini API error: retries exhausted');
   }
 
   async generateReview(input: ReviewGenerationInput): Promise<ReviewGenerationOutput> {
@@ -23,12 +92,7 @@ export class GeminiProvider implements ReviewAIProvider {
     const prompt = this.buildPrompt(input);
     const systemPrompt = this.getSystemPrompt(input.tone || 'friendly');
 
-    const response = await fetch(`${this.baseURL}/models/${this.model}:generateContent?key=${this.apiKey}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    const payload = JSON.stringify({
         contents: [
           {
             role: 'user',
@@ -43,13 +107,12 @@ export class GeminiProvider implements ReviewAIProvider {
           topK: 40,
           maxOutputTokens: 500,
         },
-      }),
     });
 
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({})) as { error?: { message?: string } };
-      throw new Error(`Gemini API error: ${response.status} - ${error.error?.message || response.statusText}`);
-    }
+    const response = await this.postGenerateContentWithRetry(
+      `${this.baseURL}/models/${this.model}:generateContent`,
+      payload
+    );
 
     const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number } };
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';

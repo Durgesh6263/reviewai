@@ -404,7 +404,10 @@ function BillingPageContent() {
         throw new Error('Failed to create payment order from server');
       }
 
-      const razorpayKey = orderData.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_reviewai_dev';
+      const razorpayKey = orderData.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+      if (!razorpayKey) {
+        throw new Error('Razorpay payment key is not configured for checkout');
+      }
 
       // 3. Open Razorpay Client Checkout modal
       const options = {

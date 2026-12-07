@@ -974,11 +974,19 @@ export class ReviewService {
       let lowestSimilarity = 1.0;
       let generationStartTime = Date.now();
 
+      const preferredProvider =
+        typeof this.aiFactory?.getDefaultProvider === 'function'
+          ? this.aiFactory.getDefaultProvider()
+          : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+      const activeProvider = this.aiFactory?.hasProvider?.(preferredProvider)
+        ? preferredProvider
+        : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+
       while (attempts <= MAX_DUPLICATE_RETRIES) {
         let candidateText = '';
         try {
-          if (this.aiFactory.hasProvider(REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER)) {
-            const aiProvider = this.aiFactory.getProvider(REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER);
+          if (this.aiFactory.hasProvider(activeProvider)) {
+            const aiProvider = this.aiFactory.getProvider(activeProvider);
             const aiResult = await aiProvider.generateReview({
               businessName,
               businessCategory,
@@ -1054,7 +1062,7 @@ export class ReviewService {
           business_id: session.business_id,
           language,
           rating,
-          ai_provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+          ai_provider: activeProvider,
           model: REVIEW_CONSTANTS.DEFAULT_MODEL,
           prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
           generated_text: generatedText,
@@ -1075,7 +1083,7 @@ export class ReviewService {
         variation: review.regeneration_count,
         text: generatedText,
         generated_at: new Date().toISOString(),
-        provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+        provider: activeProvider,
         model: REVIEW_CONSTANTS.DEFAULT_MODEL,
       };
       const existingHistory = Array.isArray(session.metadata?.generation_history)
@@ -1099,7 +1107,7 @@ export class ReviewService {
               business_id: session.business_id,
               language,
               rating,
-              ai_provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+              ai_provider: activeProvider,
               model: REVIEW_CONSTANTS.DEFAULT_MODEL,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,
@@ -1298,11 +1306,19 @@ export class ReviewService {
       let bestCandidate = '';
       let lowestSimilarity = 1.0;
 
+      const preferredProvider =
+        typeof this.aiFactory?.getDefaultProvider === 'function'
+          ? this.aiFactory.getDefaultProvider()
+          : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+      const activeProvider = this.aiFactory?.hasProvider?.(preferredProvider)
+        ? preferredProvider
+        : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+
       while (attempts <= MAX_DUPLICATE_RETRIES) {
         let candidateText = '';
         try {
-          if (this.aiFactory.hasProvider(REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER)) {
-            const aiProvider = this.aiFactory.getProvider(REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER);
+          if (this.aiFactory.hasProvider(activeProvider)) {
+            const aiProvider = this.aiFactory.getProvider(activeProvider);
             const aiResult = await aiProvider.generateReview({
               businessName,
               businessCategory,
@@ -1358,7 +1374,7 @@ export class ReviewService {
         business_id: session.business_id,
         language: session.language || 'en',
         rating: session.rating || 5,
-        ai_provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+        ai_provider: activeProvider,
         model: REVIEW_CONSTANTS.DEFAULT_MODEL,
         prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
         generated_text: generatedText,
@@ -1378,7 +1394,7 @@ export class ReviewService {
         variation: nextVariation,
         text: generatedText,
         generated_at: new Date().toISOString(),
-        provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+        provider: activeProvider,
         model: REVIEW_CONSTANTS.DEFAULT_MODEL,
       };
       const existingHistory = Array.isArray(session.metadata?.generation_history)
@@ -1400,7 +1416,7 @@ export class ReviewService {
               business_id: session.business_id,
               language: session.language || 'en',
               rating: session.rating || 5,
-              ai_provider: REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER,
+              ai_provider: activeProvider,
               model: REVIEW_CONSTANTS.DEFAULT_MODEL,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,

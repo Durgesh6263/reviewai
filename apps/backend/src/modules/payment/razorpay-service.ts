@@ -92,15 +92,31 @@ export class RazorpayService {
   }
 
   get keyId(): string {
-    return process.env.RAZORPAY_KEY_ID || this._keyId || '';
+    return (process.env.RAZORPAY_KEY_ID || this._keyId || '').trim();
   }
 
   get keySecret(): string {
-    return process.env.RAZORPAY_KEY_SECRET || this._keySecret || '';
+    return (process.env.RAZORPAY_KEY_SECRET || this._keySecret || '').trim();
   }
 
   get webhookSecret(): string {
-    return process.env.RAZORPAY_WEBHOOK_SECRET || this._webhookSecret || '';
+    return (process.env.RAZORPAY_WEBHOOK_SECRET || this._webhookSecret || '').trim();
+  }
+
+  private isMissingOrInsecureSecret(value: string): boolean {
+    if (!value) return true;
+    if (process.env.NODE_ENV !== 'production') return false;
+    return (
+      value === 'rzp_test_reviewai_dev' ||
+      value === 'rzp_secret_reviewai_dev_123' ||
+      value === 'rzp_whsec_reviewai_dev_123'
+    );
+  }
+
+  private constantTimeEquals(provided: string, expected: string): boolean {
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   getPublicKey(): string {
@@ -220,6 +236,30 @@ export class RazorpayService {
     };
 
     try {
+      const { error: rpcError } = await this.supabase.rpc('upsert_razorpay_pending_order', {
+        p_order_id: record.razorpay_order_id,
+        p_business_id: record.business_id,
+        p_user_id: record.user_id || null,
+        p_user_email: record.user_email || null,
+        p_business_name: record.business_name || null,
+        p_plan_id: record.plan_id,
+        p_plan_name: record.plan_name,
+        p_plan_version_id: record.plan_version_id,
+        p_duration_months: record.duration_months,
+        p_duration_key: record.duration_key || null,
+        p_is_lifetime: Boolean(record.is_lifetime),
+        p_amount_inr: record.amount_inr,
+        p_amount_cents: record.amount_cents,
+        p_currency: record.currency || 'INR',
+      });
+      if (rpcError) {
+        logger.warn({ err: rpcError.message }, 'Failed to persist pending order via durable payment RPC');
+      }
+    } catch (rpcErr: any) {
+      logger.warn({ err: rpcErr?.message }, 'Error calling upsert_razorpay_pending_order RPC');
+    }
+
+    try {
       const { data: settings } = await this.supabase
         .from('admin_settings')
         .select('id, limits')
@@ -231,10 +271,12 @@ export class RazorpayService {
         ? [...limits.payment_history]
         : [];
 
-      // Avoid duplicates with the same razorpay_order_id
+      // Avoid duplicates with the same razorpay_order_id and never overwrite SUCCESS
       const existingIdx = history.findIndex((p) => p.razorpay_order_id === record.razorpay_order_id);
       if (existingIdx >= 0) {
-        history[existingIdx] = { ...history[existingIdx], ...fullRecord };
+        if (history[existingIdx].status !== 'SUCCESS' && history[existingIdx].status !== 'REFUNDED') {
+          history[existingIdx] = { ...history[existingIdx], ...fullRecord };
+        }
       } else {
         history.unshift(fullRecord);
       }
@@ -262,10 +304,45 @@ export class RazorpayService {
    * Helper: Find order by razorpay_order_id in cache or database
    */
   async findOrderRecord(orderId: string): Promise<PaymentHistoryRecord | null> {
-    // 1. Check in-memory cache
+    // 1. Check authoritative durable payment_transactions table
+    try {
+      const { data: tx } = await this.supabase
+        .from('payment_transactions')
+        .select('*')
+        .eq('razorpay_order_id', orderId)
+        .maybeSingle();
+
+      if (tx) {
+        return {
+          id: tx.id,
+          user_id: tx.user_id || '',
+          user_email: tx.user_email || undefined,
+          business_id: tx.business_id,
+          business_name: tx.business_name || undefined,
+          plan_id: tx.plan_id,
+          plan_name: tx.plan_name,
+          plan_version_id: tx.plan_version_id,
+          duration_months: Number(tx.duration_months ?? 1),
+          duration_key: tx.duration_key || undefined,
+          is_lifetime: Boolean(tx.is_lifetime),
+          amount_inr: Number(tx.amount_inr ?? 0),
+          amount_cents: Number(tx.amount_cents ?? 0),
+          currency: tx.currency || 'INR',
+          razorpay_order_id: tx.razorpay_order_id,
+          razorpay_payment_id: tx.razorpay_payment_id || undefined,
+          status: tx.status,
+          verification_source: tx.verification_source || undefined,
+          created_at: tx.created_at,
+        };
+      }
+    } catch (err: any) {
+      logger.warn({ err: err?.message }, 'Error looking up order in payment_transactions');
+    }
+
+    // 2. Check in-memory cache
     const cached = this.orderCache.get(orderId);
 
-    // 2. Check persistent DB history
+    // 3. Fallback to legacy admin_settings.limits.payment_history
     try {
       const { data: settings } = await this.supabase
         .from('admin_settings')
@@ -318,7 +395,31 @@ export class RazorpayService {
     razorpay_order_id?: string;
     razorpay_payment_id?: string;
     reason?: string;
-  }): Promise<void> {
+    event_type?: string;
+    event_hash?: string;
+  }): Promise<{ ignoredAlreadySucceeded: boolean }> {
+    let ignoredAlreadySucceeded = false;
+
+    try {
+      const { data: rpcResult, error: rpcError } = await this.supabase.rpc('record_razorpay_payment_failure', {
+        p_order_id: params.razorpay_order_id || '',
+        p_payment_id: params.razorpay_payment_id || '',
+        p_business_id: params.business_id || 'unknown_business',
+        p_user_id: params.user_id || 'unknown_user',
+        p_reason: params.reason || 'PAYMENT_FAILED',
+        p_event_type: params.event_type || 'payment.failed',
+        p_event_hash: params.event_hash || null,
+      });
+
+      if (rpcError) {
+        logger.warn({ err: rpcError.message }, 'Failed to record payment failure via durable RPC');
+      } else if (rpcResult?.outcome === 'ignored_already_succeeded') {
+        ignoredAlreadySucceeded = true;
+      }
+    } catch (rpcErr: any) {
+      logger.warn({ err: rpcErr?.message }, 'Error calling record_razorpay_payment_failure RPC');
+    }
+
     try {
       const { data: settings } = await this.supabase
         .from('admin_settings')
@@ -334,6 +435,14 @@ export class RazorpayService {
       if (params.razorpay_order_id) {
         const existingIdx = history.findIndex((p) => p.razorpay_order_id === params.razorpay_order_id);
         if (existingIdx >= 0) {
+          // Never allow a late failure event to overwrite an already-successful or refunded payment
+          if (history[existingIdx].status === 'SUCCESS' || history[existingIdx].status === 'REFUNDED') {
+            ignoredAlreadySucceeded = true;
+            return { ignoredAlreadySucceeded: true };
+          }
+          if (ignoredAlreadySucceeded) {
+            return { ignoredAlreadySucceeded: true };
+          }
           history[existingIdx] = {
             ...history[existingIdx],
             status: 'FAILED',
@@ -351,6 +460,8 @@ export class RazorpayService {
     } catch (err: any) {
       logger.warn({ err: err?.message }, 'Failed to record failed payment');
     }
+
+    return { ignoredAlreadySucceeded };
   }
 
   /**
@@ -460,7 +571,11 @@ export class RazorpayService {
     const receipt = `rcpt_${Date.now()}_${businessId.slice(0, 8)}`;
     let orderId: string;
 
-    // Create Razorpay API order in TEST MODE
+    if (this.isMissingOrInsecureSecret(this.keyId) || this.isMissingOrInsecureSecret(this.keySecret)) {
+      throw new AppError('Razorpay API credentials are not properly configured.', 500, 'RAZORPAY_CONFIG_ERROR');
+    }
+
+    // Create Razorpay order via live/configured gateway API
     try {
       const authHeader = Buffer.from(`${this.keyId}:${this.keySecret}`).toString('base64');
       const response = await axios.post(
@@ -579,13 +694,17 @@ export class RazorpayService {
       throw new ValidationError('Missing required Razorpay payment identifiers.');
     }
 
-    // 1. Verify HMAC SHA-256 signature using server-side RAZORPAY_KEY_SECRET
+    if (this.isMissingOrInsecureSecret(this.keySecret)) {
+      throw new AppError('Razorpay API secret is not configured.', 500, 'RAZORPAY_CONFIG_ERROR');
+    }
+
+    // 1. Verify HMAC SHA-256 signature using server-side RAZORPAY_KEY_SECRET (constant-time)
     const expectedSignature = crypto
       .createHmac('sha256', this.keySecret)
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest('hex');
 
-    if (expectedSignature !== razorpay_signature) {
+    if (!this.constantTimeEquals(razorpay_signature, expectedSignature)) {
       logger.error(
         { razorpay_order_id, razorpay_payment_id },
         'Payment signature verification failed'
@@ -725,6 +844,8 @@ export class RazorpayService {
     amountCents: number;
     currency?: string;
     verificationSource: 'frontend_verified' | 'webhook_verified';
+    eventType?: string;
+    eventHash?: string;
   }): Promise<{
     success: boolean;
     message: string;
@@ -732,7 +853,7 @@ export class RazorpayService {
     payment_id: string;
     already_processed?: boolean;
   }> {
-    const { paymentId, businessId } = params;
+    const { paymentId, orderId, businessId } = params;
 
     // 1. Fast in-memory idempotency check
     if (this.processedPayments.has(paymentId)) {
@@ -762,7 +883,7 @@ export class RazorpayService {
       };
     }
 
-    // 3. Concurrency lock check: wait if another thread/request is currently processing this payment
+    // 3. In-process concurrency lock check
     const activeLock = this.processingLocks.get(paymentId);
     if (activeLock) {
       logger.info({ paymentId }, 'Awaiting in-flight payment processing lock to resolve race condition');
@@ -777,15 +898,69 @@ export class RazorpayService {
       };
     }
 
-    // 4. Acquire Lock
+    // 4. Acquire in-process + durable PostgreSQL atomic payment lock
     let lockResolver: () => void;
     const lockPromise = new Promise<void>((resolve) => {
       lockResolver = resolve;
     });
     this.processingLocks.set(paymentId, lockPromise);
 
+    let durableLockAcquired = false;
     try {
-      // Re-verify idempotency inside lock
+      const MAX_LOCK_WAIT_ATTEMPTS = 8;
+      for (let attempt = 0; attempt < MAX_LOCK_WAIT_ATTEMPTS; attempt++) {
+        const { data: lockResult, error: lockError } = await this.supabase.rpc('acquire_razorpay_payment_lock', {
+          p_order_id: orderId,
+          p_payment_id: paymentId,
+          p_business_id: businessId,
+          p_user_id: params.userId || null,
+          p_plan_id: params.planId,
+          p_plan_name: params.planId,
+          p_plan_version_id: params.planVersionId || 'v1',
+          p_duration_months: params.durationMonths,
+          p_duration_key: params.durationKey || null,
+          p_is_lifetime: Boolean(params.isLifetime),
+          p_amount_inr: params.amountInr,
+          p_amount_cents: params.amountCents,
+          p_currency: params.currency || 'INR',
+          p_verification_source: params.verificationSource,
+          p_lock_seconds: 60,
+        });
+
+        if (lockError) {
+          logger.error({ paymentId, orderId, err: lockError.message }, 'Failed to acquire durable payment lock');
+          throw new AppError('Unable to acquire durable payment processing lock. Please retry.', 503, 'PAYMENT_LOCK_ERROR');
+        }
+
+        if (lockResult?.outcome === 'already_processed') {
+          this.processedPayments.add(paymentId);
+          const existingEntitlement = await entitlementService.getBusinessEntitlement(businessId);
+          return {
+            success: true,
+            message: 'Payment already processed and verified.',
+            subscription: existingEntitlement,
+            payment_id: paymentId,
+            already_processed: true,
+          };
+        }
+
+        if (lockResult?.outcome === 'acquired') {
+          durableLockAcquired = true;
+          break;
+        }
+
+        if (lockResult?.outcome === 'in_progress') {
+          if (attempt === MAX_LOCK_WAIT_ATTEMPTS - 1) {
+            throw new AppError('Payment activation already in progress. Please retry momentarily.', 409, 'PAYMENT_IN_PROGRESS');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          continue;
+        }
+
+        throw new AppError('Unexpected payment lock response', 503, 'PAYMENT_LOCK_ERROR');
+      }
+
+      // Re-verify in-memory idempotency inside lock
       if (this.processedPayments.has(paymentId)) {
         const existingEntitlement = await entitlementService.getBusinessEntitlement(businessId);
         return {
@@ -875,6 +1050,19 @@ export class RazorpayService {
         created_at: new Date().toISOString(),
       });
 
+      const { error: completeError } = await this.supabase.rpc('complete_razorpay_payment', {
+        p_order_id: orderId,
+        p_payment_id: paymentId,
+        p_verification_source: params.verificationSource,
+        p_event_type: params.eventType || (params.verificationSource === 'webhook_verified' ? 'payment.captured' : 'frontend.verify'),
+        p_event_hash: params.eventHash || null,
+      });
+      if (completeError) {
+        logger.error({ paymentId, orderId, err: completeError.message }, 'Failed to mark payment SUCCESS in durable table');
+        throw new AppError('Failed to finalize payment state safely.', 500, 'PAYMENT_FINALIZATION_ERROR');
+      }
+
+      durableLockAcquired = false;
       this.processedPayments.add(paymentId);
 
       logger.info(
@@ -896,6 +1084,16 @@ export class RazorpayService {
         already_processed: false,
       };
     } finally {
+      if (durableLockAcquired) {
+        try {
+          await this.supabase.rpc('release_razorpay_payment_lock', {
+            p_order_id: orderId,
+            p_payment_id: paymentId,
+          });
+        } catch (releaseErr: any) {
+          logger.warn({ paymentId, orderId, err: releaseErr?.message }, 'Failed releasing durable payment lock');
+        }
+      }
       this.processingLocks.delete(paymentId);
       lockResolver!();
     }
@@ -905,7 +1103,7 @@ export class RazorpayService {
    * 3. WEBHOOK HANDLING
    * Verifies Razorpay webhook signature and handles payment events idempotently.
    */
-  async handleWebhook(rawBody: string, signature: string): Promise<{
+  async handleWebhook(rawBody: string | Buffer, signature: string): Promise<{
     status: string;
     message?: string;
     event?: string;
@@ -913,38 +1111,44 @@ export class RazorpayService {
     payment_id?: string;
     subscription?: BusinessEntitlement;
   }> {
+    if (this.isMissingOrInsecureSecret(this.webhookSecret)) {
+      logger.error('Razorpay webhook secret is missing or insecurely configured');
+      throw new AppError('Razorpay webhook secret is not configured', 500, 'WEBHOOK_NOT_CONFIGURED');
+    }
+
     if (!signature) {
       throw new ValidationError('Missing X-Razorpay-Signature webhook header');
     }
 
-    // Verify webhook signature with timing-safe comparison
+    const rawBodyBuffer = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, 'utf8');
+    if (rawBodyBuffer.length === 0) {
+      throw new ValidationError('Missing raw request body for Razorpay webhook');
+    }
+
+    // Verify webhook signature against original raw body using constant-time comparison
     const expectedSignature = crypto
       .createHmac('sha256', this.webhookSecret)
-      .update(rawBody)
+      .update(rawBodyBuffer)
       .digest('hex');
 
-    const signatureBuffer = Buffer.from(signature);
-    const expectedBuffer = Buffer.from(expectedSignature);
-
-    if (
-      signatureBuffer.length !== expectedBuffer.length ||
-      !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-    ) {
+    if (!this.constantTimeEquals(signature.trim(), expectedSignature)) {
       logger.error('Webhook signature mismatch');
       throw new ValidationError('Invalid Razorpay webhook signature');
     }
 
+    const eventHash = crypto.createHash('sha256').update(rawBodyBuffer).digest('hex');
+
     let payload: any;
     try {
-      payload = JSON.parse(rawBody);
+      payload = JSON.parse(rawBodyBuffer.toString('utf8'));
     } catch {
       throw new ValidationError('Invalid webhook JSON payload');
     }
 
     const event = payload.event;
-    logger.info({ event }, 'Received verified Razorpay webhook event');
+    logger.info({ event, eventHash }, 'Received verified Razorpay webhook event');
 
-    // Handle payment failed event
+    // Handle payment failed event (never overwrites already-succeeded order/payment)
     if (event === 'payment.failed') {
       const paymentEntity = payload.payload?.payment?.entity;
       const paymentId = paymentEntity?.id;
@@ -957,13 +1161,25 @@ export class RazorpayService {
       logger.warn({ paymentId, orderId, errorDesc }, 'Webhook: Payment failed event received');
 
       const internalOrder = orderId ? await this.findOrderRecord(orderId) : null;
-      await this.recordFailedPayment({
+      const failureResult = await this.recordFailedPayment({
         business_id: internalOrder?.business_id || paymentEntity?.notes?.business_id || 'unknown_business',
         user_id: internalOrder?.user_id || paymentEntity?.notes?.user_id || 'unknown_user',
         razorpay_order_id: orderId || 'unknown_order',
         razorpay_payment_id: paymentId || `failed_${Date.now()}`,
         reason: errorDesc,
+        event_type: event,
+        event_hash: eventHash,
       });
+
+      if (failureResult.ignoredAlreadySucceeded) {
+        return {
+          status: 'ignored_already_succeeded',
+          message: 'Payment or order already succeeded; late failure event ignored.',
+          event,
+          order_id: orderId,
+          payment_id: paymentId,
+        };
+      }
 
       return {
         status: 'payment_failed_recorded',
@@ -1083,6 +1299,8 @@ export class RazorpayService {
         amountCents: internalOrder.amount_cents,
         currency: 'INR',
         verificationSource: 'webhook_verified',
+        eventType: event,
+        eventHash,
       });
 
       return {
@@ -1191,6 +1409,40 @@ export class RazorpayService {
    * Helper: Find payment record by razorpay_payment_id
    */
   async findPaymentRecord(paymentId: string): Promise<PaymentHistoryRecord | null> {
+    try {
+      const { data: tx } = await this.supabase
+        .from('payment_transactions')
+        .select('*')
+        .eq('razorpay_payment_id', paymentId)
+        .maybeSingle();
+
+      if (tx) {
+        return {
+          id: tx.id,
+          user_id: tx.user_id || '',
+          user_email: tx.user_email || undefined,
+          business_id: tx.business_id,
+          business_name: tx.business_name || undefined,
+          plan_id: tx.plan_id,
+          plan_name: tx.plan_name,
+          plan_version_id: tx.plan_version_id,
+          duration_months: Number(tx.duration_months ?? 1),
+          duration_key: tx.duration_key || undefined,
+          is_lifetime: Boolean(tx.is_lifetime),
+          amount_inr: Number(tx.amount_inr ?? 0),
+          amount_cents: Number(tx.amount_cents ?? 0),
+          currency: tx.currency || 'INR',
+          razorpay_order_id: tx.razorpay_order_id,
+          razorpay_payment_id: tx.razorpay_payment_id || undefined,
+          status: tx.status,
+          verification_source: tx.verification_source || undefined,
+          created_at: tx.created_at,
+        };
+      }
+    } catch {
+      // Fallback to legacy admin_settings lookup below
+    }
+
     try {
       const { data: settings } = await this.supabase
         .from('admin_settings')

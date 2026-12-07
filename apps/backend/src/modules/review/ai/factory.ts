@@ -12,8 +12,12 @@ export class AIProviderFactory {
   private providers: Map<AIProvider, ReviewAIProvider> = new Map();
   private defaultProvider: AIProvider;
 
-  constructor(config: Partial<Record<AIProvider, AIProviderConfig>>) {
-    this.defaultProvider = config.openai ? 'openai' : 'gemini';
+  constructor(config: Partial<Record<AIProvider, AIProviderConfig>>, preferredDefault?: AIProvider) {
+    if (preferredDefault && config[preferredDefault]) {
+      this.defaultProvider = preferredDefault;
+    } else {
+      this.defaultProvider = config.openai ? 'openai' : 'gemini';
+    }
 
     if (config.openai) {
       this.providers.set('openai', new OpenAIProvider(config.openai));

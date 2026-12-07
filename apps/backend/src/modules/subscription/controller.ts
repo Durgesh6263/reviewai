@@ -1096,8 +1096,16 @@ export class SubscriptionController {
    */
   handleRazorpayWebhook = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const signature = (req.headers['x-razorpay-signature'] || '') as string;
-      const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+      const signatureHeader = req.headers['x-razorpay-signature'];
+      const signature = (Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader || '').trim();
+      const rawBody: Buffer | string | undefined = (req as any).rawBodyBuffer ?? (req as any).rawBody;
+      const hasRawBody = Buffer.isBuffer(rawBody)
+        ? rawBody.length > 0
+        : typeof rawBody === 'string' && rawBody.length > 0;
+
+      if (!hasRawBody || !rawBody) {
+        throw new ValidationError('Missing original raw request body for webhook signature verification');
+      }
 
       const result = await razorpayService.handleWebhook(rawBody, signature);
 

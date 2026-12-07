@@ -46,7 +46,9 @@ export async function POST(request: Request) {
       .update(`${order_id}|${payment_id}`)
       .digest('hex');
 
-    const isMatch = generatedSignature === razorpay_signature;
+    const sigBuf = Buffer.from(String(razorpay_signature), 'utf8');
+    const expectedBuf = Buffer.from(generatedSignature, 'utf8');
+    const isMatch = sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
 
     // Signature mismatch: return 400, do NOT mark as paid
     if (!isMatch) {

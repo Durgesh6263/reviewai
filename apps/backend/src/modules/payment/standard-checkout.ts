@@ -144,8 +144,11 @@ export async function handleVerifyRazorpayPayment(req: Request, res: Response): 
       .update(`${order_id}|${payment_id}`)
       .digest('hex');
 
+    const sigBuf = Buffer.from(String(razorpay_signature), 'utf8');
+    const expectedBuf = Buffer.from(generatedSignature, 'utf8');
+
     // Signature mismatch: return 400, do NOT mark as paid
-    if (generatedSignature !== razorpay_signature) {
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
       logger.warn({ order_id, payment_id }, 'Payment signature verification mismatch');
       res.status(400).json({
         success: false,
