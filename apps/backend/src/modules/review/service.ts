@@ -15,9 +15,14 @@ import {
   REVIEW_CONSTANTS,
   isValidStatusTransition,
   SessionStatus,
+  AIProvider,
+  TokenUsage,
+  ReviewGenerationInput,
 } from './types';
 import { AppError, NotFoundError, ValidationError, ConflictError } from '../../shared/exceptions';
+import { logger } from '../../shared/logger';
 import { AIProviderFactory } from './ai/factory';
+import { sanitizeSecretText } from './ai/resilience';
 import { getCategoryById } from '../business/categories';
 import { entitlementService, normalizeBlockReason } from '../subscription/entitlement';
 
@@ -31,6 +36,90 @@ export class ReviewService {
     private supabase: SupabaseClient,
     private aiFactory: AIProviderFactory
   ) {}
+
+  private resolvePrimaryProvider(): AIProvider {
+    const preferred =
+      typeof this.aiFactory?.getDefaultProvider === 'function'
+        ? this.aiFactory.getDefaultProvider()
+        : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+    return this.aiFactory?.hasProvider?.(preferred) ? preferred : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+  }
+
+  private async generateCandidateWithAttribution(
+    input: ReviewGenerationInput,
+    options: { throwOnAiError?: boolean; attemptIndex: number }
+  ): Promise<{
+    text: string;
+    source: 'ai' | 'fallback';
+    dbProvider: AIProvider;
+    model: string;
+    tokenUsage?: TokenUsage;
+  }> {
+    const primaryProvider = this.resolvePrimaryProvider();
+
+    if (this.aiFactory?.hasProvider?.(primaryProvider)) {
+      try {
+        const aiProvider = this.aiFactory.getProvider(primaryProvider);
+        if (typeof aiProvider.isAvailable !== 'function' || aiProvider.isAvailable()) {
+          const aiResult = await aiProvider.generateReview(input);
+          const text = aiResult.text?.trim() || '';
+          if (text) {
+            const dbProvider = aiResult.provider || primaryProvider;
+            const resolvedModel =
+              aiResult.model ||
+              (typeof aiProvider.getModel === 'function' ? aiProvider.getModel() : undefined) ||
+              REVIEW_CONSTANTS.DEFAULT_MODEL;
+
+            const tokenUsage: TokenUsage | undefined = aiResult.tokenUsage
+              ? {
+                  ...aiResult.tokenUsage,
+                  source: 'ai',
+                  model: resolvedModel,
+                }
+              : undefined;
+
+            return {
+              text,
+              source: 'ai',
+              dbProvider,
+              model: resolvedModel,
+              tokenUsage,
+            };
+          }
+        }
+      } catch (err) {
+        logger.warn(
+          { provider: primaryProvider, error: sanitizeSecretText((err as Error)?.message || 'AI provider error') },
+          'AI provider generation failed; using deterministic template fallback'
+        );
+        if (options.throwOnAiError && options.attemptIndex === 0) {
+          throw err;
+        }
+      }
+    }
+
+    const fallbackText = this.generateFallbackReviewText(
+      input.businessName,
+      input.rating,
+      input.language,
+      input.variation || 0,
+      input.tags,
+      input.customerNotes,
+      input.businessCategory
+    );
+
+    return {
+      text: fallbackText,
+      source: 'fallback',
+      dbProvider: primaryProvider,
+      model: 'template-fallback',
+      tokenUsage: {
+        ...this.estimateTokenUsage(fallbackText),
+        source: 'fallback',
+        model: 'template-fallback',
+      },
+    };
+  }
 
   private async executeWithBusinessLock<T>(businessId: string, fn: () => Promise<T>): Promise<T> {
     const key = businessId || 'default';
@@ -973,63 +1062,48 @@ export class ReviewService {
       let bestCandidate = '';
       let lowestSimilarity = 1.0;
       let generationStartTime = Date.now();
-
-      const preferredProvider =
-        typeof this.aiFactory?.getDefaultProvider === 'function'
-          ? this.aiFactory.getDefaultProvider()
-          : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
-      const activeProvider = this.aiFactory?.hasProvider?.(preferredProvider)
-        ? preferredProvider
-        : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+      let bestSource: 'ai' | 'fallback' = 'fallback';
+      let bestDbProvider: AIProvider = this.resolvePrimaryProvider();
+      let bestModel = 'template-fallback';
+      let bestTokenUsage: TokenUsage | undefined = undefined;
 
       while (attempts <= MAX_DUPLICATE_RETRIES) {
-        let candidateText = '';
-        try {
-          if (this.aiFactory.hasProvider(activeProvider)) {
-            const aiProvider = this.aiFactory.getProvider(activeProvider);
-            const aiResult = await aiProvider.generateReview({
-              businessName,
-              businessCategory,
-              businessCategoryName,
-              rating,
-              language,
-              tone: reviewTone,
-              tags: data.tags || session.metadata?.tags,
-              customerNotes: data.customer_text || session.metadata?.customer_text,
-              variation: (data.variation || 0) + attempts,
-              duplicatePreventionPrompt,
-            });
-            candidateText = aiResult.text;
-          }
-        } catch (err) {
-          if (data.throwOnAiError && attempts === 0) {
-            throw err;
-          }
-        }
-
-        if (!candidateText) {
-          candidateText = this.generateFallbackReviewText(
+        const candidateResult = await this.generateCandidateWithAttribution(
+          {
             businessName,
+            businessCategory,
+            businessCategoryName,
             rating,
             language,
-            (data.variation || 0) + attempts,
-            data.tags || session.metadata?.tags,
-            data.customer_text || session.metadata?.customer_text || session.metadata?.customer_notes,
-            businessCategory
-          );
-        }
+            tone: reviewTone,
+            tags: data.tags || session.metadata?.tags,
+            customerNotes: data.customer_text || session.metadata?.customer_text || session.metadata?.customer_notes,
+            variation: (data.variation || 0) + attempts,
+            duplicatePreventionPrompt,
+          },
+          { throwOnAiError: data.throwOnAiError, attemptIndex: attempts }
+        );
+        const candidateText = candidateResult.text;
 
         // Check for duplicates/high similarity
         const dupCheck = this.checkDuplicate(candidateText, recentReviews, 0.75);
         if (!dupCheck.isDuplicate || recentReviews.length === 0) {
           bestCandidate = candidateText;
           lowestSimilarity = dupCheck.maxSimilarity;
+          bestSource = candidateResult.source;
+          bestDbProvider = candidateResult.dbProvider;
+          bestModel = candidateResult.model;
+          bestTokenUsage = candidateResult.tokenUsage;
           break;
         }
 
         if (dupCheck.maxSimilarity < lowestSimilarity || !bestCandidate) {
           bestCandidate = candidateText;
           lowestSimilarity = dupCheck.maxSimilarity;
+          bestSource = candidateResult.source;
+          bestDbProvider = candidateResult.dbProvider;
+          bestModel = candidateResult.model;
+          bestTokenUsage = candidateResult.tokenUsage;
         }
 
         attempts++;
@@ -1040,7 +1114,11 @@ export class ReviewService {
 
       const generatedText = bestCandidate;
       const generationTimeMs = Date.now() - generationStartTime;
-      const tokenUsage = this.estimateTokenUsage(generatedText);
+      const tokenUsage: TokenUsage = bestTokenUsage || {
+        ...this.estimateTokenUsage(generatedText),
+        source: bestSource,
+        model: bestModel,
+      };
 
       let review: GeneratedReview;
       const existingReview = this.fallbackReviews.get(data.session_id);
@@ -1049,6 +1127,9 @@ export class ReviewService {
         if (existingReview.regeneration_count >= 5) {
           throw new AppError('Maximum review regenerations reached for this session (5 max).', 429, 'MAX_REGENERATIONS_EXCEEDED');
         }
+        existingReview.ai_provider = bestDbProvider;
+        existingReview.model = bestModel;
+        existingReview.token_usage = tokenUsage;
         existingReview.generated_text = generatedText;
         existingReview.edited_text = null;
         existingReview.final_text = generatedText;
@@ -1062,8 +1143,8 @@ export class ReviewService {
           business_id: session.business_id,
           language,
           rating,
-          ai_provider: activeProvider,
-          model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+          ai_provider: bestDbProvider,
+          model: bestModel,
           prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
           generated_text: generatedText,
           edited_text: null,
@@ -1083,8 +1164,9 @@ export class ReviewService {
         variation: review.regeneration_count,
         text: generatedText,
         generated_at: new Date().toISOString(),
-        provider: activeProvider,
-        model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+        provider: bestSource === 'fallback' ? 'fallback' : bestDbProvider,
+        model: bestModel,
+        source: bestSource,
       };
       const existingHistory = Array.isArray(session.metadata?.generation_history)
         ? session.metadata.generation_history
@@ -1107,8 +1189,8 @@ export class ReviewService {
               business_id: session.business_id,
               language,
               rating,
-              ai_provider: activeProvider,
-              model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+              ai_provider: bestDbProvider,
+              model: bestModel,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,
               generation_time_ms: generationTimeMs,
@@ -1305,58 +1387,47 @@ export class ReviewService {
       let duplicatePreventionPrompt: string | undefined = undefined;
       let bestCandidate = '';
       let lowestSimilarity = 1.0;
-
-      const preferredProvider =
-        typeof this.aiFactory?.getDefaultProvider === 'function'
-          ? this.aiFactory.getDefaultProvider()
-          : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
-      const activeProvider = this.aiFactory?.hasProvider?.(preferredProvider)
-        ? preferredProvider
-        : REVIEW_CONSTANTS.DEFAULT_AI_PROVIDER;
+      let bestSource: 'ai' | 'fallback' = 'fallback';
+      let bestDbProvider: AIProvider = this.resolvePrimaryProvider();
+      let bestModel = 'template-fallback';
+      let bestTokenUsage: TokenUsage | undefined = undefined;
 
       while (attempts <= MAX_DUPLICATE_RETRIES) {
-        let candidateText = '';
-        try {
-          if (this.aiFactory.hasProvider(activeProvider)) {
-            const aiProvider = this.aiFactory.getProvider(activeProvider);
-            const aiResult = await aiProvider.generateReview({
-              businessName,
-              businessCategory,
-              businessCategoryName,
-              rating: session.rating || 5,
-              language: session.language || 'en',
-              tone: reviewTone,
-              tags,
-              customerNotes,
-              variation: nextVariation + attempts,
-              duplicatePreventionPrompt,
-            });
-            candidateText = aiResult.text;
-          }
-        } catch {}
-
-        if (!candidateText) {
-          candidateText = this.generateFallbackReviewText(
+        const candidateResult = await this.generateCandidateWithAttribution(
+          {
             businessName,
-            session.rating || 5,
-            session.language || 'en',
-            nextVariation + attempts,
+            businessCategory,
+            businessCategoryName,
+            rating: session.rating || 5,
+            language: session.language || 'en',
+            tone: reviewTone,
             tags,
             customerNotes,
-            businessCategory
-          );
-        }
+            variation: nextVariation + attempts,
+            duplicatePreventionPrompt,
+          },
+          { throwOnAiError: false, attemptIndex: attempts }
+        );
+        const candidateText = candidateResult.text;
 
         const dupCheck = this.checkDuplicate(candidateText, recentReviews, 0.75);
         if (!dupCheck.isDuplicate || recentReviews.length === 0) {
           bestCandidate = candidateText;
           lowestSimilarity = dupCheck.maxSimilarity;
+          bestSource = candidateResult.source;
+          bestDbProvider = candidateResult.dbProvider;
+          bestModel = candidateResult.model;
+          bestTokenUsage = candidateResult.tokenUsage;
           break;
         }
 
         if (dupCheck.maxSimilarity < lowestSimilarity || !bestCandidate) {
           bestCandidate = candidateText;
           lowestSimilarity = dupCheck.maxSimilarity;
+          bestSource = candidateResult.source;
+          bestDbProvider = candidateResult.dbProvider;
+          bestModel = candidateResult.model;
+          bestTokenUsage = candidateResult.tokenUsage;
         }
 
         attempts++;
@@ -1367,6 +1438,11 @@ export class ReviewService {
 
       const generatedText = bestCandidate;
       const generationTimeMs = Math.max(120, Date.now() - startTime);
+      const tokenUsage: TokenUsage = bestTokenUsage || {
+        ...this.estimateTokenUsage(generatedText),
+        source: bestSource,
+        model: bestModel,
+      };
 
       const review: GeneratedReview = {
         id: existing?.id || `rev_${Date.now()}`,
@@ -1374,14 +1450,14 @@ export class ReviewService {
         business_id: session.business_id,
         language: session.language || 'en',
         rating: session.rating || 5,
-        ai_provider: activeProvider,
-        model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+        ai_provider: bestDbProvider,
+        model: bestModel,
         prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
         generated_text: generatedText,
         edited_text: null,
         final_text: generatedText,
         generation_time_ms: generationTimeMs,
-        token_usage: this.estimateTokenUsage(generatedText),
+        token_usage: tokenUsage,
         regeneration_count: nextVariation,
         created_at: existing?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1394,8 +1470,9 @@ export class ReviewService {
         variation: nextVariation,
         text: generatedText,
         generated_at: new Date().toISOString(),
-        provider: activeProvider,
-        model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+        provider: bestSource === 'fallback' ? 'fallback' : bestDbProvider,
+        model: bestModel,
+        source: bestSource,
       };
       const existingHistory = Array.isArray(session.metadata?.generation_history)
         ? session.metadata.generation_history
@@ -1416,11 +1493,11 @@ export class ReviewService {
               business_id: session.business_id,
               language: session.language || 'en',
               rating: session.rating || 5,
-              ai_provider: activeProvider,
-              model: REVIEW_CONSTANTS.DEFAULT_MODEL,
+              ai_provider: bestDbProvider,
+              model: bestModel,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,
-              generation_time_ms: 120,
+              generation_time_ms: generationTimeMs,
               token_usage: review.token_usage,
               regeneration_count: nextVariation,
             });

@@ -50,4 +50,6 @@ export class AIProviderFactory {
 export interface ReviewAIProvider {
   generateReview(input: ReviewGenerationInput): Promise<ReviewGenerationOutput>;
   getProviderName(): AIProvider;
+  isAvailable?(): boolean;
+  getModel?(): string;
 }

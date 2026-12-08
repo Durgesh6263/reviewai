@@ -5108,7 +5108,7 @@ export class AdminService {
       { data: drafts },
       { data: businesses },
     ] = await Promise.all([
-      this.supabase.from('generated_reviews').select('id, business_id, rating, ai_provider, model, generation_time_ms, regeneration_count, created_at').gte('created_at', startISO),
+      this.supabase.from('generated_reviews').select('id, business_id, rating, ai_provider, model, token_usage, generation_time_ms, regeneration_count, created_at').gte('created_at', startISO),
       this.supabase.from('businesses').select('id, name, settings'),
     ]);
 
@@ -5116,6 +5116,9 @@ export class AdminService {
     const bizMap = new Map((businesses || []).map((b: any) => [b.id, b]));
 
     const totalGenerations = draftsList.length;
+    let aiGenerations = 0;
+    let fallbackGenerations = 0;
+    let legacyUnattributedGenerations = 0;
     let totalRegens = 0;
     let totalTime = 0;
     let timeCount = 0;
@@ -5131,7 +5134,22 @@ export class AdminService {
         timeCount++;
       }
 
-      const p = `${d.ai_provider || 'openai'} (${d.model || 'gpt-4o-mini'})`;
+      const tokenMeta = (d.token_usage && typeof d.token_usage === 'object') ? d.token_usage : {};
+      const isFallback = d.model === 'template-fallback' || tokenMeta.source === 'fallback';
+      const isExplicitAi = !isFallback && tokenMeta.source === 'ai';
+
+      let p: string;
+      if (isFallback) {
+        fallbackGenerations++;
+        p = 'fallback (template-fallback)';
+      } else if (isExplicitAi) {
+        aiGenerations++;
+        p = `${d.ai_provider || 'gemini'} (${d.model || tokenMeta.model || 'unknown'})`;
+      } else {
+        // Preserve historical records as-is without guessing or rewriting legacy attribution
+        legacyUnattributedGenerations++;
+        p = `${d.ai_provider || 'openai'} (${d.model || 'gpt-4o-mini'})`;
+      }
       providerMap.set(p, (providerMap.get(p) || 0) + 1);
 
       const date = d.created_at.split('T')[0];
@@ -5181,6 +5199,14 @@ export class AdminService {
 
     return {
       total_generations: totalGenerations,
+      ai_generations: aiGenerations,
+      fallback_generations: fallbackGenerations,
+      legacy_unattributed_generations: legacyUnattributedGenerations,
+      source_breakdown: {
+        ai: aiGenerations,
+        fallback: fallbackGenerations,
+        legacy_unattributed: legacyUnattributedGenerations,
+      },
       regeneration_count: totalRegens,
       avg_response_time_ms: avgResponseTimeMs,
       failed_requests: 0,

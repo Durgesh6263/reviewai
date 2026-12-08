@@ -31,7 +31,11 @@ const envSchema = z.object({
   // AI Providers (at least one key recommended)
   OPENAI_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
-  DEFAULT_AI_PROVIDER: z.enum(['openai', 'gemini']).default('openai'),
+  GEMINI_MODEL: z.string().optional(),
+  GEMINI_BASE_URL: z.string().optional(),
+  DEFAULT_AI_PROVIDER: z.enum(['openai', 'gemini']).default('gemini'),
+  GEMINI_FREE_RPM_LIMIT: z.coerce.number().int().min(1).optional(),
+  GEMINI_FREE_RPD_LIMIT: z.coerce.number().int().min(1).optional(),
 
   // Billing (Stripe & Razorpay)
   STRIPE_SECRET_KEY: z.string().optional(),

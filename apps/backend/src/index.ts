@@ -427,6 +427,8 @@ const aiFactory = new AIProviderFactory({
     apiKey: process.env.GEMINI_API_KEY.trim(),
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     baseURL: process.env.GEMINI_BASE_URL,
+    freeRpmLimit: env.GEMINI_FREE_RPM_LIMIT,
+    freeRpdLimit: env.GEMINI_FREE_RPD_LIMIT,
   } : undefined,
 }, preferredAiProvider);
 const reviewService = new ReviewService(supabaseAdmin, aiFactory);

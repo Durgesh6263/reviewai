@@ -33,6 +33,7 @@ export interface GenerationHistoryItem {
   generated_at: string;
   provider?: string;
   model?: string;
+  source?: 'ai' | 'fallback';
 }
 
 export interface SessionMetadata {
@@ -78,6 +79,8 @@ export interface TokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  source?: 'ai' | 'fallback';
+  model?: string;
 }
 
 export interface GenerateReviewRequest {
@@ -185,6 +188,9 @@ export interface AIProviderConfig {
   model?: string;
   baseURL?: string;
   organizationId?: string;
+  freeRpmLimit?: number;
+  freeRpdLimit?: number;
+  timeoutMs?: number;
 }
 
 export interface ReviewGenerationInput {
@@ -206,4 +212,6 @@ export interface ReviewGenerationOutput {
   text: string;
   tokenUsage?: TokenUsage;
   generationTimeMs: number;
+  provider?: AIProvider;
+  model?: string;
 }
