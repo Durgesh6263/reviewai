@@ -1,11 +1,12 @@
 import Link from 'next/link';
 import { Sparkles, ShieldCheck } from 'lucide-react';
+import { LEGAL_DOCUMENTS, LEGAL_ENTITY } from '@/lib/legal-config';
 
 export function LandingFooter() {
   return (
     <footer className="bg-slate-950 border-t border-slate-900 text-slate-400 py-12 md:py-16">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-8 mb-12">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-8 mb-12">
           
           {/* Brand Info (2 Cols on md) */}
           <div className="col-span-2 space-y-4">
@@ -18,14 +19,20 @@ export function LandingFooter() {
               <span className="text-lg font-bold text-white tracking-tight">ReviewAI</span>
             </Link>
             <p className="text-xs sm:text-sm text-slate-400 max-w-sm leading-relaxed">
-              ReviewAI is an AI-assisted customer review collection platform designed to help businesses make genuine customer feedback easier to express while keeping the customer in control.
+              Review Pilot (ReviewAI) is an AI-assisted customer review collection platform operated by {LEGAL_ENTITY.legalProviderName}, helping businesses collect genuine customer feedback while keeping the customer in control.
             </p>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-xs font-semibold text-amber-400">
               <Sparkles className="w-3.5 h-3.5" />
               Customer-authored · AI-assisted
             </div>
-            <div className="text-xs text-slate-400 pt-2">
-              © {new Date().getFullYear()} ReviewAI. All rights reserved.
+            <div className="text-xs text-slate-400 pt-2 space-y-1">
+              <p>© {new Date().getFullYear()} {LEGAL_ENTITY.displayProductName} · {LEGAL_ENTITY.legalProviderName}. All rights reserved.</p>
+              <p>
+                Official Contact:{' '}
+                <a href={`mailto:${LEGAL_ENTITY.officialEmail}`} className="hover:text-white transition-colors underline">
+                  {LEGAL_ENTITY.officialEmail}
+                </a>
+              </p>
             </div>
           </div>
 
@@ -34,24 +41,24 @@ export function LandingFooter() {
             <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Product</h3>
             <ul className="space-y-2 text-xs sm:text-sm">
               <li>
-                <a href="#how-it-works" className="hover:text-white transition-colors">
+                <Link href="/#how-it-works" className="hover:text-white transition-colors">
                   How It Works
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#features" className="hover:text-white transition-colors">
+                <Link href="/#features" className="hover:text-white transition-colors">
                   Features
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#ai-assistant" className="hover:text-white transition-colors">
+                <Link href="/#ai-assistant" className="hover:text-white transition-colors">
                   AI Review Assistant
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#qr-system" className="hover:text-white transition-colors">
+                <Link href="/#qr-system" className="hover:text-white transition-colors">
                   QR Reviews
-                </a>
+                </Link>
               </li>
               <li>
                 <Link href="/pricing" className="hover:text-white transition-colors">
@@ -66,9 +73,9 @@ export function LandingFooter() {
             <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Company & Trust</h3>
             <ul className="space-y-2 text-xs sm:text-sm">
               <li>
-                <a href="#about" className="hover:text-white transition-colors">
+                <Link href="/#about" className="hover:text-white transition-colors">
                   About
-                </a>
+                </Link>
               </li>
               <li>
                 <Link href="/contact" className="hover:text-white transition-colors">
@@ -76,20 +83,24 @@ export function LandingFooter() {
                 </Link>
               </li>
               <li>
-                <a href="#trust-safety" className="hover:text-white transition-colors">
+                <Link href="/#trust-safety" className="hover:text-white transition-colors">
                   Customer Control
-                </a>
-              </li>
-              <li>
-                <Link href="/privacy" className="hover:text-white transition-colors">
-                  Privacy
                 </Link>
               </li>
-              <li>
-                <Link href="/terms" className="hover:text-white transition-colors">
-                  Terms
-                </Link>
-              </li>
+            </ul>
+          </div>
+
+          {/* Legal */}
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Legal</h3>
+            <ul className="space-y-2 text-xs sm:text-sm">
+              {LEGAL_DOCUMENTS.map((doc) => (
+                <li key={doc.href}>
+                  <Link href={doc.href} className="hover:text-white transition-colors">
+                    {doc.title}
+                  </Link>
+                </li>
+              ))}
             </ul>
           </div>
 

@@ -552,26 +552,26 @@ function PlanCard({
 const FAQS = [
   {
     q: 'Can I change plans later?',
-    a: 'Yes, you can upgrade or downgrade at any time. Upgrades take effect immediately, while downgrades apply at the start of your next billing cycle.',
+    a: 'Yes. Once your current subscription period ends or its quota is exhausted, you can choose a different plan or duration from your Billing dashboard. Existing active paid subscriptions retain their purchased entitlements through the end of their active term.',
   },
   {
     q: 'What happens when I hit my plan limits?',
-    a: 'When you reach your monthly QR scan or AI generation limit, new scans/generations will be blocked until your limit resets or you upgrade. You\'ll see a clear notification with upgrade options.',
+    a: 'When you reach your monthly QR scan or AI generation limit, that service pauses until your next monthly cycle reset or until you upgrade. You will see a clear notice in your dashboard with available plan options.',
   },
   {
-    q: 'Is there a free trial for paid plans?',
-    a: 'We don\'t offer free trials on paid plans, but our Free plan lets you test the core features with 50 QR scans and 10 AI generations per month.',
-  },
-  {
-    q: 'Do you offer discounts for nonprofits or educational institutions?',
-    a: 'Yes! Contact our sales team for special pricing for registered nonprofits, educational institutions, and high-volume enterprise customers.',
+    q: 'Is there a free trial?',
+    a: 'When enabled by the platform, eligible new businesses can start with a configurable Free Trial (including trial QR scan and AI generation quotas) to evaluate Review Pilot before choosing a paid plan.',
   },
   {
     q: 'What payment methods do you accept?',
-    a: 'We accept all major credit cards (Visa, Mastercard, Amex) via Stripe. Annual plans can also be paid via invoice for Enterprise customers.',
+    a: 'We accept UPI, debit cards, credit cards, net banking, and supported wallets in INR via secure Razorpay checkout, as well as admin-reviewed activation/invoicing requests where offered.',
   },
   {
-    q: 'Can I cancel my subscription?',
-    a: 'Yes, you can cancel anytime from your dashboard settings. You\'ll retain access to your plan features until the end of your billing period.',
+    q: 'Are subscriptions automatically renewed?',
+    a: 'No. Paid plans are activated as one-time fixed-duration or lifetime purchases with manual renewal unless an explicit recurring mandate is separately authorized.',
+  },
+  {
+    q: 'Where can I review subscription and refund terms?',
+    a: 'Please review our Subscription Agreement (/subscription-agreement) and Refund & Cancellation Policy (/refund-policy) before completing checkout.',
   },
 ];

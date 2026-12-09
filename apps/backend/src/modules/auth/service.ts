@@ -6,6 +6,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import net from 'net';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import {
@@ -118,6 +119,33 @@ export class AuthService {
       ipAddress: meta?.ipAddress,
       userAgent: meta?.userAgent,
     });
+
+    // Record legal acceptance evidence in audit_logs (fail closed: no registration without durable evidence)
+    const safeIp = meta?.ipAddress && net.isIP(meta.ipAddress) ? meta.ipAddress : null;
+    const { error: auditError } = await this.supabase.from('audit_logs').insert({
+      user_id: user.id,
+      action: 'legal.registration_accepted',
+      resource_type: 'user',
+      resource_id: user.id,
+      new_values: {
+        accepted_terms: Boolean(data.accepted_terms),
+        accepted_privacy: Boolean(data.accepted_privacy),
+        accepted_aup: Boolean(data.accepted_aup),
+        policy_version: data.policy_version || '1.0',
+        accepted_at: new Date().toISOString(),
+      },
+      ip_address: safeIp,
+      user_agent: meta?.userAgent || null,
+    });
+    if (auditError) {
+      logger.error({ err: auditError.message, userId: user.id }, 'Failed to persist registration legal acceptance audit log');
+      try {
+        await this.supabase.from('users').delete().eq('id', user.id);
+      } catch {
+        // Best-effort cleanup of unaccepted user record
+      }
+      throw new AppError('Unable to record legal acceptance. Please try again.', 503, 'AUDIT_PERSISTENCE_FAILED');
+    }
 
     return {
       user: this.sanitizeUser(user as User),

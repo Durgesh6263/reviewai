@@ -174,7 +174,7 @@ export const SESSION_STATUS_FLOW: Record<SessionStatus, SessionStatus[]> = {
   review_edited: ['review_generated', 'review_edited', 'private_feedback_submitted', 'redirected', 'abandoned'],
   redirected: ['redirected'],
   abandoned: [],
-  private_feedback_submitted: ['private_feedback_submitted', 'redirected'],
+  private_feedback_submitted: ['review_generated', 'review_edited', 'private_feedback_submitted', 'redirected'],
 };
 
 export function isValidStatusTransition(current: SessionStatus, next: SessionStatus): boolean {

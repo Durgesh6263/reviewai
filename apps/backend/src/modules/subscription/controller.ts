@@ -5,6 +5,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import net from 'net';
 import { SubscriptionService } from './service';
 import { AuthenticatedRequest } from '../auth/middleware';
 import {
@@ -70,6 +71,9 @@ export class SubscriptionController {
    */
   async createSubscription(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
     try {
+      if (process.env.FEATURE_STRIPE_BILLING !== 'true') {
+        throw new AppError('Legacy Stripe billing endpoint is disabled. Use Razorpay subscription checkout.', 403, 'ENDPOINT_DISABLED');
+      }
       const data = createSubscriptionSchema.parse(req.body).body;
 
       // Verify user has access to this business
@@ -134,6 +138,9 @@ export class SubscriptionController {
    */
   async createCheckoutSession(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
     try {
+      if (process.env.FEATURE_STRIPE_BILLING !== 'true') {
+        throw new AppError('Legacy Stripe checkout endpoint is disabled. Use Razorpay subscription checkout.', 403, 'ENDPOINT_DISABLED');
+      }
       const data = createCheckoutSessionSchema.parse(req.body).body;
 
       // Verify user has access to this business
@@ -152,6 +159,9 @@ export class SubscriptionController {
    */
   async createBillingPortalSession(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
     try {
+      if (process.env.FEATURE_STRIPE_BILLING !== 'true') {
+        throw new AppError('Legacy Stripe billing portal endpoint is disabled.', 403, 'ENDPOINT_DISABLED');
+      }
       const data = createBillingPortalSessionSchema.parse(req.body).body;
 
       // Verify user has access to this business
@@ -728,6 +738,13 @@ export class SubscriptionController {
         targetBusinessId = bIds[0];
       }
 
+      // 1b. Server-side validation of Subscription Agreement & Refund Policy acceptance
+      if (req.body.accepted_subscription_agreement !== true || req.body.accepted_refund_policy !== true) {
+        throw new ValidationError(
+          'You must accept the Subscription Agreement and Refund & Cancellation Policy before submitting an activation request.'
+        );
+      }
+
       // 2. Prevent accidental replacement if current subscription is still active (and not trial)
       const currentEntitlement = await entitlementService.getBusinessEntitlement(targetBusinessId);
       if (currentEntitlement.is_active && !currentEntitlement.is_trial) {
@@ -907,6 +924,39 @@ export class SubscriptionController {
         throw insertError;
       }
 
+      // Record upgrade request legal acceptance in audit_logs (fail closed)
+      const rawIp = req.ip || req.socket?.remoteAddress || '';
+      const safeIp = rawIp && net.isIP(rawIp) ? rawIp : null;
+      const { error: auditError } = await (supabaseAdmin as any).from('audit_logs').insert({
+        user_id: user.sub,
+        business_id: targetBusinessId,
+        action: 'legal.upgrade_request_accepted',
+        resource_type: 'upgrade_request',
+        resource_id: inserted.id,
+        new_values: {
+          plan_id: planDef.id,
+          duration_key: resolvedDuration!.key,
+          duration_months: durationMonths,
+          is_lifetime: Boolean(durationOffering.is_lifetime),
+          plan_version_id: authoritativePlanVersionId,
+          legal_policy_version: typeof req.body.legal_policy_version === 'string' ? req.body.legal_policy_version : '1.0',
+          accepted_subscription_agreement: true,
+          accepted_refund_policy: true,
+          accepted_at: new Date().toISOString(),
+        },
+        ip_address: safeIp,
+        user_agent: typeof req.headers?.['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+      });
+      if (auditError) {
+        logger.error({ err: auditError.message, userId: user.sub }, 'Failed to persist upgrade request legal acceptance audit log');
+        try {
+          await supabase.from('upgrade_requests').delete().eq('id', inserted.id);
+        } catch {
+          // Best-effort rollback
+        }
+        throw new AppError('Unable to record legal acceptance. Please try again.', 503, 'AUDIT_PERSISTENCE_FAILED');
+      }
+
       res.status(201).json(createdResponse({
         id: inserted.id,
         business_id: inserted.business_id,
@@ -961,8 +1011,42 @@ export class SubscriptionController {
         throw new ValidationError('business_id, plan_id, and duration_months (or duration_key) are required');
       }
 
+      // Server-side validation of Subscription Agreement & Refund Policy acceptance
+      if (req.body.accepted_subscription_agreement !== true || req.body.accepted_refund_policy !== true) {
+        throw new ValidationError(
+          'You must accept the Subscription Agreement and Refund & Cancellation Policy before creating a payment order.'
+        );
+      }
+
       // Verify business access (rejects unauthorized access or tampering)
       await this.verifyBusinessAccess(req, targetBusinessId);
+
+      // Record checkout legal acceptance in audit_logs BEFORE creating Razorpay order (fail closed)
+      const rawIp = req.ip || req.socket?.remoteAddress || '';
+      const safeIp = rawIp && net.isIP(rawIp) ? rawIp : null;
+      const { error: auditError } = await (supabaseAdmin as any).from('audit_logs').insert({
+        user_id: user.sub,
+        business_id: targetBusinessId,
+        action: 'legal.checkout_accepted',
+        resource_type: 'subscription_order',
+        new_values: {
+          plan_id,
+          duration_key: duration_key || null,
+          duration_months: duration_months ?? null,
+          is_lifetime: Boolean(is_lifetime),
+          plan_version_id: plan_version_id || null,
+          legal_policy_version: typeof req.body.legal_policy_version === 'string' ? req.body.legal_policy_version : '1.0',
+          accepted_subscription_agreement: true,
+          accepted_refund_policy: true,
+          accepted_at: new Date().toISOString(),
+        },
+        ip_address: safeIp,
+        user_agent: typeof req.headers?.['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+      });
+      if (auditError) {
+        logger.error({ err: auditError.message, userId: user.sub }, 'Failed to persist checkout legal acceptance audit log');
+        throw new AppError('Unable to record legal acceptance. Please try again.', 503, 'AUDIT_PERSISTENCE_FAILED');
+      }
 
       // Server creates Razorpay Order - ignores any client-supplied amount or price
       const order = await razorpayService.createOrder({

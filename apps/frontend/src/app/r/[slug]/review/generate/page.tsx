@@ -26,6 +26,7 @@ export default function ReviewGenerationPage() {
   const language = searchParams.get('lang') || 'en';
   const rating = parseInt(searchParams.get('rating') || '5', 10);
   const [review, setReview] = useState<string>('');
+  const [draftSource, setDraftSource] = useState<'ai' | 'fallback'>('ai');
   const [isGenerating, setIsGenerating] = useState(true);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [regenerationCount, setRegenerationCount] = useState(0);
@@ -39,26 +40,33 @@ export default function ReviewGenerationPage() {
 
         // Generate review
         let generatedReview = '';
+        let source: 'ai' | 'fallback' = 'ai';
         try {
-          const genResponse = await api.post<{ data: { review: { generated_text: string } } }>('/review/sessions/generate', {
+          const genResponse = await api.post<{ data: { review: { generated_text: string; model?: string; token_usage?: { source?: string } } } }>('/review/sessions/generate', {
             session_id: '',
             rating,
             language,
           });
           generatedReview = genResponse.data?.review?.generated_text || '';
+          if (genResponse.data?.review?.model === 'template-fallback' || genResponse.data?.review?.token_usage?.source === 'fallback') {
+            source = 'fallback';
+          }
         } catch (error) {
           console.warn('API review generation fallback active:', error);
         }
 
         if (!generatedReview) {
+          source = 'fallback';
           const biz = response.data.business.name || 'this business';
           generatedReview = rating >= 4
             ? `I had an amazing experience at ${biz}! The staff was exceptionally friendly, knowledgeable, and attentive. The facilities and quality exceeded all my expectations. Highly recommend!`
             : `My experience at ${biz} was good. Service was decent and the staff was helpful. Overall a solid visit.`;
         }
+        setDraftSource(source);
         setReview(generatedReview);
       } catch (error: any) {
         console.warn('Error fetching business, using fallback review:', error);
+        setDraftSource('fallback');
         setReview('I had a fantastic experience here! The staff was incredibly welcoming and helpful, and the quality of service was top-notch. Highly recommended!');
       } finally {
         setIsGenerating(false);
@@ -76,17 +84,21 @@ export default function ReviewGenerationPage() {
 
     setIsRegenerating(true);
     try {
-      const response = await api.post<{ data: { review: { generated_text: string } } }>('/review/sessions/regenerate', {
+      const response = await api.post<{ data: { review: { generated_text: string; model?: string; token_usage?: { source?: string } } } }>('/review/sessions/regenerate', {
         session_id: '',
       });
       if (response.data?.review?.generated_text) {
+        const isFallback = response.data?.review?.model === 'template-fallback' || response.data?.review?.token_usage?.source === 'fallback';
+        setDraftSource(isFallback ? 'fallback' : 'ai');
         setReview(response.data.review.generated_text);
       } else {
+        setDraftSource('fallback');
         setReview(`Really impressed with ${businessName || 'this business'}! Outstanding customer care, great atmosphere, and excellent attention to detail. Definitely deserving of 5 stars!`);
       }
       setRegenerationCount(prev => prev + 1);
       toast.success('Review regenerated!');
     } catch {
+      setDraftSource('fallback');
       setReview(`Really impressed with ${businessName || 'this business'}! Outstanding customer care, great atmosphere, and excellent attention to detail. Definitely deserving of 5 stars!`);
       setRegenerationCount(prev => prev + 1);
       toast.success('Review regenerated!');
@@ -175,7 +187,9 @@ export default function ReviewGenerationPage() {
           <CardHeader className="text-center pb-4">
             <div className="flex items-center justify-center gap-2 mb-4">
               <Sparkles className="w-8 h-8 text-primary-500" />
-              <span className="text-2xl font-bold text-secondary-900 dark:text-white">AI Generated Review</span>
+              <span className="text-2xl font-bold text-secondary-900 dark:text-white">
+                {draftSource === 'fallback' ? 'Suggested Review Draft' : 'AI-Assisted Review Draft'}
+              </span>
             </div>
             <CardTitle className="text-xl">Here&apos;s your review</CardTitle>
             <CardDescription>
@@ -260,10 +274,20 @@ export default function ReviewGenerationPage() {
           <div className="flex items-start gap-3">
             <Sparkles className="w-5 h-5 text-primary-500 mt-0.5" />
             <div className="text-sm text-secondary-700 dark:text-secondary-300">
-              <p className="font-medium">AI-generated review</p>
+              <p className="font-medium">
+                {draftSource === 'fallback' ? 'Template-assisted review draft' : 'AI-assisted review draft'}
+              </p>
               <p className="mt-1">
-                This review was generated by AI based on your rating. You can edit it to add personal details
-                or regenerate for a different variation. Your final review will be posted to Google.
+                {draftSource === 'fallback'
+                  ? 'This draft was created using a local review template based on your rating. Please edit it so it reflects your genuine experience before posting to Google.'
+                  : 'This draft was generated using AI based on your rating. Please verify and edit it so it reflects your genuine experience before posting to Google.'}{' '}
+                <Link href="/privacy" target="_blank" rel="noopener noreferrer" className="underline text-primary-600 dark:text-primary-400">
+                  Privacy Policy
+                </Link>{' '}
+                ·{' '}
+                <Link href="/ai-disclaimer" target="_blank" rel="noopener noreferrer" className="underline text-primary-600 dark:text-primary-400">
+                  AI &amp; Review Disclaimer
+                </Link>
               </p>
             </div>
           </div>

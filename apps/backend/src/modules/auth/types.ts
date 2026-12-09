@@ -29,6 +29,11 @@ export interface RegisterRequest {
   email: string;
   password: string;
   full_name: string;
+  business_name?: string;
+  accepted_terms: boolean;
+  accepted_privacy: boolean;
+  accepted_aup: boolean;
+  policy_version?: string;
 }
 
 export interface LoginRequest {

@@ -2,20 +2,27 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 
 /**
- * STEP 3: BACKEND - Verify Signature
- * Endpoint: POST /api/verify-payment
- * Algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
- * Compare generated signature with razorpay_signature
- * Return success only if signatures match
+ * Legacy test payment verification endpoint.
+ * Permanently disabled in production and disabled by default.
  */
 export async function POST(request: Request) {
+  if (process.env.NODE_ENV === 'production' || process.env.ENABLE_TEST_CHECKOUT !== 'true') {
+    return NextResponse.json(
+      {
+        success: false,
+        error: 'Test checkout endpoint is disabled. Please use authenticated billing.',
+        code: 'ENDPOINT_DISABLED',
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await request.json().catch(() => ({}));
     const order_id = body?.order_id || body?.razorpay_order_id;
     const payment_id = body?.payment_id || body?.razorpay_payment_id;
     const razorpay_signature = body?.signature || body?.razorpay_signature;
 
-    // Missing fields: return 400
     if (!order_id || !payment_id || !razorpay_signature) {
       return NextResponse.json(
         {
@@ -40,7 +47,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
     const generatedSignature = crypto
       .createHmac('sha256', keySecret)
       .update(`${order_id}|${payment_id}`)
@@ -50,7 +56,6 @@ export async function POST(request: Request) {
     const expectedBuf = Buffer.from(generatedSignature, 'utf8');
     const isMatch = sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
 
-    // Signature mismatch: return 400, do NOT mark as paid
     if (!isMatch) {
       return NextResponse.json(
         {
@@ -62,7 +67,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Return success only if signatures match
     return NextResponse.json({
       success: true,
       message: 'Payment verified successfully',

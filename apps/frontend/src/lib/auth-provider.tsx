@@ -6,6 +6,7 @@ import { api, getApiBaseUrl } from '@/lib/api-client';
 import { onboardingTracker } from '@/lib/onboarding-tracker';
 import { clearSubscriptionStatusCache } from '@/lib/subscription-status-cache';
 import { safeLocalStorage } from '@/lib/storage';
+import { PUBLIC_LEGAL_PATHS } from '@/lib/legal-config';
 import { bumpAuthEpoch, refreshSessionTokens, TOKENS_UPDATED_EVENT } from '@/lib/refresh-coordinator';
 import type { User } from '@reviewai/types';
 
@@ -34,6 +35,10 @@ interface RegisterData {
   password: string;
   full_name: string;
   business_name?: string;
+  accepted_terms?: boolean;
+  accepted_privacy?: boolean;
+  accepted_aup?: boolean;
+  policy_version?: string;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -50,13 +55,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const initAuth = async () => {
       // Public customer & marketing routes must NEVER block initial rendering or make auth network requests
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
       const isPublicPath = typeof window !== 'undefined' && (
-        window.location.pathname === '/' ||
-        window.location.pathname === '/pricing' ||
-        window.location.pathname.startsWith('/r/') ||
-        window.location.pathname.startsWith('/review/') ||
-        window.location.pathname.startsWith('/terms') ||
-        window.location.pathname.startsWith('/privacy')
+        currentPath === '/' ||
+        currentPath === '/pricing' ||
+        currentPath.startsWith('/r/') ||
+        currentPath.startsWith('/review/') ||
+        PUBLIC_LEGAL_PATHS.some((legalPath) => currentPath === legalPath || currentPath.startsWith(`${legalPath}/`))
       );
 
       if (isPublicPath) {
@@ -205,8 +210,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       '/onboarding',
       '/r/',
       '/admin',
-      '/terms',
-      '/privacy',
+      ...PUBLIC_LEGAL_PATHS,
     ];
     if (skipPaths.some(p => p === pathname || (p.length > 1 && pathname.startsWith(p)))) return;
 

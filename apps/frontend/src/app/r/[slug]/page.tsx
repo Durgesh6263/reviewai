@@ -130,6 +130,7 @@ export default function PublicReviewPage() {
   const [customerNotes, setCustomerNotes] = useState<string>('');
 
   const [reviewText, setReviewText] = useState<string>('');
+  const [draftSource, setDraftSource] = useState<'ai' | 'fallback' | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [hasGenerated, setHasGenerated] = useState(false);
   const [regenerationCount, setRegenerationCount] = useState(0);
@@ -341,29 +342,49 @@ export default function PublicReviewPage() {
       });
 
       const text = res?.data?.review?.generated_text || res?.review?.generated_text;
+      const reviewObj = res?.data?.review || res?.review;
+      const isTemplateFallback =
+        reviewObj?.model === 'template-fallback' ||
+        reviewObj?.token_usage?.source === 'fallback';
       if (text) {
         setReviewText(text);
+        setDraftSource(isTemplateFallback ? 'fallback' : 'ai');
       } else {
         throw new Error('Fallback review required');
       }
     } catch {
-      // Local fallback in case backend is unreachable
+      setDraftSource('fallback');
+      // Local fallback in case backend is unreachable — preserves customer notes and reflects actual rating neutrally
       const bizName = business?.name || 'this business';
-      const highlights = selectedTags.length > 0 ? ` The ${selectedTags.slice(0, 2).join(' and ').toLowerCase()} was exceptional.` : '';
+      const cleanNotes = customerNotes.trim();
+      const notesPrefix = cleanNotes ? `${cleanNotes}. ` : '';
+      const highlights = selectedTags.length > 0 ? ` Highlights noted: ${selectedTags.slice(0, 3).join(', ')}.` : '';
       if (selectedRating >= 4) {
         if (selectedLang === 'hi') {
-          setReviewText(`${bizName} में मेरा अनुभव बहुत ही शानदार रहा! यहाँ का वातावरण, ट्रेनर और सुविधाएँ बहुत अच्छी हैं। सेवा की गुणवत्ता बेहतरीन है। 5 स्टार!`);
+          setReviewText(`${notesPrefix}${bizName} में मेरा अनुभव बहुत अच्छा रहा। स्टाफ विनम्र था और सेवा संतोषजनक रही।${highlights}`);
         } else if (selectedLang === 'hinglish') {
-          setReviewText(`${bizName} me mera experience bohot hi zabardast raha! Clean environment, friendly staff aur service ekdum top-notch hai. Highly recommended!`);
+          setReviewText(`${notesPrefix}${bizName} me mera experience kaafi accha raha. Staff supportive tha aur service smooth thi.${highlights}`);
         } else if (selectedLang === 'es') {
-          setReviewText(`¡Excelente experiencia en ${bizName}! El personal es muy amable, las instalaciones son de primera calidad y el ambiente es inmejorable. ¡Totalmente recomendado!`);
+          setReviewText(`${notesPrefix}Tuve una muy buena experiencia en ${bizName}. El personal fue amable y atento.${highlights}`);
         } else {
-          setReviewText(`I had an amazing experience at ${bizName}! The staff was exceptionally friendly, knowledgeable, and attentive.${highlights} The facilities are modern and clean. Highly recommend to anyone!`);
+          setReviewText(`${notesPrefix}I had a positive experience at ${bizName}. The staff was attentive and courteous.${highlights}`);
         }
       } else if (selectedRating === 3) {
-        setReviewText(`My experience at ${bizName} was decent overall. The staff was polite and the facilities were okay, though there are a few minor things that could be improved.`);
+        if (selectedLang === 'hi') {
+          setReviewText(`${notesPrefix}${bizName} में मेरा अनुभव सामान्य रहा। कुछ पहलू ठीक थे, लेकिन सुधार की गुंजाइश है।${highlights}`);
+        } else if (selectedLang === 'hinglish') {
+          setReviewText(`${notesPrefix}${bizName} me mera experience average raha. Kuch cheezein theek thi, par improvement ki zaroorat hai.${highlights}`);
+        } else {
+          setReviewText(`${notesPrefix}My experience at ${bizName} was mixed overall. Some aspects were fine, though there are areas that could be improved.${highlights}`);
+        }
       } else {
-        setReviewText(`My experience at ${bizName} was below expectations. The service and responsiveness could definitely be improved.`);
+        if (selectedLang === 'hi') {
+          setReviewText(`${notesPrefix}दुर्भाग्यवश ${bizName} में मेरा अनुभव उम्मीद के अनुसार नहीं रहा। सेवा में सुधार की आवश्यकता है।${highlights}`);
+        } else if (selectedLang === 'hinglish') {
+          setReviewText(`${notesPrefix}${bizName} me mera experience expectations ke mutabik nahi raha. Service aur response improve hona chahiye.${highlights}`);
+        } else {
+          setReviewText(`${notesPrefix}Unfortunately, my experience at ${bizName} did not meet expectations and could be improved.${highlights}`);
+        }
       }
     } finally {
       setIsGenerating(false);
@@ -378,29 +399,20 @@ export default function PublicReviewPage() {
 
   const handleRatingSelect = async (star: number) => {
     setRating(star);
+    setIsFeedbackSubmitted(false);
     const activeSessionId = await ensureSession(star, language);
 
     if (activeSessionId) {
       api.post('/review/sessions/rating', { session_id: activeSessionId, rating: star }).catch(() => {});
     }
 
-    if (star <= 3) {
-      setHasGenerated(false);
-      setIsFeedbackSubmitted(false);
-      if (activeSessionId) {
-        api.post('/review/sessions/feedback/start', { session_id: activeSessionId }).catch(() => {});
-      }
-      setTimeout(() => {
-        feedbackSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 100);
-    } else {
-      generateReview(star, language, 0);
-    }
+    // Equal access & neutral review drafting across all ratings (1 to 5 stars) without gating
+    generateReview(star, language, 0);
   };
 
   const handleLanguageChange = (code: string) => {
     setLanguage(code);
-    if (hasGenerated && rating >= 4) {
+    if (hasGenerated) {
       generateReview(rating, code, 0);
     }
   };
@@ -737,63 +749,61 @@ export default function PublicReviewPage() {
               </span>
             </div>
 
-            {/* Tag Selection & Notes for 4-5 Stars */}
-            {rating >= 4 && (
-              <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    What stood out the most? <span className="text-slate-400 font-normal">(Pick 1–3 highlights)</span>
+            {/* Tag Selection & Notes for All Ratings (1 to 5 Stars) */}
+            <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  What aspects of your visit would you like to mention? <span className="text-slate-400 font-normal">(Pick 1–3 highlights)</span>
+                </span>
+                {selectedTags.length > 0 && (
+                  <span className="text-primary-600 dark:text-primary-400 font-medium shrink-0 ml-1">
+                    {selectedTags.length}/3 selected
                   </span>
-                  {selectedTags.length > 0 && (
-                    <span className="text-primary-600 dark:text-primary-400 font-medium shrink-0 ml-1">
-                      {selectedTags.length}/3 selected
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {((business?.experience_tags && business.experience_tags.length > 0)
-                    ? business.experience_tags
-                    : (business?.tags && business.tags.length > 0)
-                    ? business.tags
-                    : (business?.settings?.custom_tags && business.settings.custom_tags.length > 0)
-                    ? business.settings.custom_tags
-                    : (business?.settings?.tags && business.settings.tags.length > 0)
-                    ? business.settings.tags
-                    : getDefaultTagsForCategory(business?.category || business?.settings?.category)
-                  ).map((tag) => {
-                    const isSelected = selectedTags.includes(tag);
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => handleTagToggle(tag)}
-                        className={`text-xs px-3 py-2 rounded-full border transition-all min-h-[38px] flex items-center ${
-                          isSelected
-                            ? 'bg-primary-50 dark:bg-primary-950/60 border-primary-500 text-primary-700 dark:text-primary-300 font-medium shadow-xs'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300'
-                        }`}
-                      >
-                        {isSelected ? '✓ ' : '+ '}{tag}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pt-1">
-                  <input
-                    type="text"
-                    value={customerNotes}
-                    onChange={(e) => setCustomerNotes(e.target.value)}
-                    placeholder="Optional: Mention a staff member, dish, or detail..."
-                    className="w-full text-xs px-3 py-2 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                    maxLength={150}
-                  />
-                </div>
+                )}
               </div>
-            )}
 
-            {rating >= 4 && !hasGenerated && (
+              <div className="flex flex-wrap gap-1.5">
+                {((business?.experience_tags && business.experience_tags.length > 0)
+                  ? business.experience_tags
+                  : (business?.tags && business.tags.length > 0)
+                  ? business.tags
+                  : (business?.settings?.custom_tags && business.settings.custom_tags.length > 0)
+                  ? business.settings.custom_tags
+                  : (business?.settings?.tags && business.settings.tags.length > 0)
+                  ? business.settings.tags
+                  : getDefaultTagsForCategory(business?.category || business?.settings?.category)
+                ).map((tag) => {
+                  const isSelected = selectedTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleTagToggle(tag)}
+                      className={`text-xs px-3 py-2 rounded-full border transition-all min-h-[38px] flex items-center ${
+                        isSelected
+                          ? 'bg-primary-50 dark:bg-primary-950/60 border-primary-500 text-primary-700 dark:text-primary-300 font-medium shadow-xs'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300'
+                      }`}
+                    >
+                      {isSelected ? '✓ ' : '+ '}{tag}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-1">
+                <input
+                  type="text"
+                  value={customerNotes}
+                  onChange={(e) => setCustomerNotes(e.target.value)}
+                  placeholder="Optional: Add a personal detail about your experience..."
+                  className="w-full text-xs px-3 py-2 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                  maxLength={150}
+                />
+              </div>
+            </div>
+
+            {!hasGenerated && (
               <Button
                 type="button"
                 onClick={() => generateReview(rating, language, 0)}
@@ -802,11 +812,11 @@ export default function PublicReviewPage() {
               >
                 {isGenerating ? (
                   <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Generating Review...
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Generating Draft...
                   </>
                 ) : (
                   <>
-                    <Sparkles className="mr-2 h-4 w-4" /> Generate Review Suggestion
+                    <Sparkles className="mr-2 h-4 w-4" /> Generate Review Draft
                   </>
                 )}
               </Button>
@@ -814,93 +824,17 @@ export default function PublicReviewPage() {
           </CardContent>
         </Card>
 
-        {/* Private Feedback for 1 to 3 Stars */}
-        {rating <= 3 && (
-          <div ref={feedbackSectionRef} className="space-y-4 animate-in fade-in slide-in-from-bottom-3 duration-300">
-            <Card className="shadow-xs border-amber-200 dark:border-amber-900/50 bg-white dark:bg-slate-900">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base font-semibold flex items-center gap-2 text-amber-700 dark:text-amber-400">
-                  <MessageSquare className="w-5 h-5 text-amber-600" />
-                  We Want to Make Things Right
-                </CardTitle>
-                <CardDescription className="text-xs text-slate-600 dark:text-slate-400">
-                  We're sorry your experience wasn't 5 stars. Please share your thoughts directly with our leadership team so we can address your concerns immediately.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="pt-0 space-y-4">
-                {isFeedbackSubmitted ? (
-                  <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 rounded-xl space-y-3">
-                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold text-sm">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                      Feedback Sent to Management
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Thank you for helping us improve. A member of our management team will review your feedback carefully.
-                    </p>
-                    <div className="pt-2 border-t border-emerald-200/50 dark:border-emerald-800/50">
-                      <button
-                        type="button"
-                        onClick={(e) => handleOpenGoogleReviews(e)}
-                        disabled={isRedirecting}
-                        className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline inline-flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        Still want to leave a public review on Google?
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <Textarea
-                      value={privateFeedbackText}
-                      onChange={(e) => setPrivateFeedbackText(e.target.value)}
-                      rows={4}
-                      placeholder="Please tell us what went wrong, how we can improve, or any details you'd like our management to know..."
-                      className="text-sm p-3.5 border-slate-300 dark:border-slate-700 focus:ring-amber-500 rounded-xl resize-y"
-                    />
-                    <Button
-                      type="button"
-                      onClick={handleSubmitPrivateFeedback}
-                      disabled={isSubmittingFeedback || !privateFeedbackText.trim()}
-                      className="w-full h-11 text-sm font-semibold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center justify-center gap-2"
-                    >
-                      {isSubmittingFeedback ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" /> Sending to Management...
-                        </>
-                      ) : (
-                        <>
-                          <MessageSquare className="w-4 h-4" /> Send Private Feedback
-                        </>
-                      )}
-                    </Button>
-                    <div className="text-center pt-1">
-                      <button
-                        type="button"
-                        onClick={(e) => handleOpenGoogleReviews(e)}
-                        disabled={isRedirecting}
-                        className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 underline inline-flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        Or proceed to Google Reviews anyway
-                      </button>
-                    </div>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        {/* Step 3: Generated Review (for 4 & 5 stars) */}
-        {rating >= 4 && hasGenerated && (
+        {/* Step 3: Generated Review (Equal Access for All Ratings 1 to 5 Stars) */}
+        {hasGenerated && (
           <div ref={reviewSectionRef} className="space-y-6 animate-in fade-in slide-in-from-bottom-3 duration-300">
             <Card className="shadow-xs border-slate-200 dark:border-slate-800">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-800 dark:text-slate-200">
                     <Sparkles className="w-4 h-4 text-primary-600" />
-                    3. Your Review (Editable)
+                    {draftSource === 'fallback'
+                      ? '3. Suggested Review Draft (Template)'
+                      : '3. AI-Assisted Review Draft (Editable)'}
                   </CardTitle>
                   <Button
                     type="button"
@@ -915,7 +849,7 @@ export default function PublicReviewPage() {
                   </Button>
                 </div>
                 <CardDescription className="text-xs">
-                  You can edit or personalize this text before copying:
+                  Verify and edit this draft so it accurately reflects your genuine experience before posting:
                 </CardDescription>
               </CardHeader>
               <CardContent className="pt-0 space-y-4">
@@ -950,7 +884,7 @@ export default function PublicReviewPage() {
                   </div>
                 )}
 
-                {/* Step 4: Copy Review Button */}
+                {/* Copy Review & Direct Open Google Reviews */}
                 <div className="space-y-3 pt-2">
                   <Button
                     type="button"
@@ -972,48 +906,129 @@ export default function PublicReviewPage() {
                     )}
                   </Button>
 
-                  {/* Step 8 & 9: Prominent message and Open Google Reviews button */}
                   {isCopied && (
-                    <div className="space-y-3 animate-in fade-in duration-200">
-                      <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 rounded-xl flex items-start gap-2.5 text-emerald-900 dark:text-emerald-200">
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                        <div className="text-xs sm:text-sm font-medium">
-                          <strong>Review copied successfully.</strong> Open Google Reviews to post it.
-                        </div>
+                    <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 rounded-xl flex items-start gap-2.5 text-emerald-900 dark:text-emerald-200 animate-in fade-in duration-200">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="text-xs sm:text-sm font-medium">
+                        <strong>Review copied successfully.</strong> Open Google Reviews below to paste and submit it.
                       </div>
-
-                      <Button
-                        type="button"
-                        onClick={(e) => handleOpenGoogleReviews(e)}
-                        disabled={isRedirecting}
-                        className="w-full h-12 text-base font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-900 text-white shadow-md flex items-center justify-center gap-2"
-                      >
-                        {isRedirecting ? (
-                          <>
-                            <Loader2 className="h-5 w-5 animate-spin" /> Opening Google...
-                          </>
-                        ) : (
-                          <>
-                            <ExternalLink className="h-5 w-5" /> Open Google Reviews
-                          </>
-                        )}
-                      </Button>
-
-                      <p className="text-center text-[11px] text-slate-500">
-                        After opening Google, simply long-press or right-click to paste your copied review and click Post!
-                      </p>
                     </div>
                   )}
+
+                  <Button
+                    type="button"
+                    onClick={(e) => handleOpenGoogleReviews(e)}
+                    disabled={isRedirecting}
+                    className="w-full h-12 text-base font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-900 text-white shadow-md flex items-center justify-center gap-2"
+                  >
+                    {isRedirecting ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" /> Opening Google...
+                      </>
+                    ) : (
+                      <>
+                        <ExternalLink className="h-5 w-5" /> Open Google Reviews
+                      </>
+                    )}
+                  </Button>
+
+                  <p className="text-center text-[11px] text-slate-500">
+                    You stay in full control: open Google Reviews anytime to write or paste your own review manually.
+                  </p>
                 </div>
               </CardContent>
             </Card>
           </div>
         )}
+
+        {/* Optional Private Feedback to Management (Never Replaces or Discourages Google Reviews) */}
+        <div ref={feedbackSectionRef} className="space-y-4">
+          <Card className="shadow-xs border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-slate-800 dark:text-slate-200">
+                <MessageSquare className="w-4 h-4 text-primary-600" />
+                Optional: Send Direct Private Feedback to Management
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-600 dark:text-slate-400">
+                In addition to leaving a public Google review above, you may optionally share a private note directly with {business.name}&apos;s team.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0 space-y-3">
+              {isFeedbackSubmitted ? (
+                <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 rounded-xl space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold text-sm">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                    Private Feedback Sent
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Thank you! Your optional private note has been shared with management. You can still post your public review on Google anytime above.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <Textarea
+                    value={privateFeedbackText}
+                    onChange={(e) => setPrivateFeedbackText(e.target.value)}
+                    rows={3}
+                    placeholder="Optional private note for the business team (does not replace your public Google review)..."
+                    className="text-sm p-3 border-slate-300 dark:border-slate-700 rounded-xl resize-y"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleSubmitPrivateFeedback}
+                    disabled={isSubmittingFeedback || !privateFeedbackText.trim()}
+                    className="w-full h-10 text-xs sm:text-sm font-medium flex items-center justify-center gap-2"
+                  >
+                    {isSubmittingFeedback ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Sending Private Note...
+                      </>
+                    ) : (
+                      <>
+                        <MessageSquare className="w-4 h-4" /> Send Optional Private Note
+                      </>
+                    )}
+                  </Button>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+        {/* Short Privacy & AI Disclosure */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 px-4 py-3 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          <p>
+            <strong className="text-slate-700 dark:text-slate-300">Privacy &amp; AI Notice:</strong>{' '}
+            Your rating, selected highlights, and optional notes are used only to create an editable review draft (via
+            AI or template fallback) or share private feedback with {business.name}. Please avoid entering sensitive
+            personal details. You decide whether to edit and post your review on Google.{' '}
+            <Link href="/privacy" target="_blank" rel="noopener noreferrer" className="underline text-primary-600 dark:text-primary-400">
+              Privacy Policy
+            </Link>{' '}
+            ·{' '}
+            <Link href="/ai-disclaimer" target="_blank" rel="noopener noreferrer" className="underline text-primary-600 dark:text-primary-400">
+              AI &amp; Review Disclaimer
+            </Link>
+          </p>
+        </div>
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 py-4 px-4 text-center text-xs text-slate-500 bg-white dark:bg-slate-900">
-        <p>Powered by ReviewAI • Authentic reviews for {business.name}</p>
+      <footer className="border-t border-slate-200 dark:border-slate-800 py-4 px-4 text-center text-xs text-slate-500 bg-white dark:bg-slate-900 space-y-1">
+        <p>Powered by Review Pilot (ReviewAI) • Customer-controlled reviews for {business.name}</p>
+        <div className="flex items-center justify-center gap-3 text-[11px]">
+          <Link href="/privacy" target="_blank" rel="noopener noreferrer" className="hover:underline">
+            Privacy Policy
+          </Link>
+          <span>•</span>
+          <Link href="/ai-disclaimer" target="_blank" rel="noopener noreferrer" className="hover:underline">
+            AI &amp; Review Disclaimer
+          </Link>
+          <span>•</span>
+          <Link href="/contact" target="_blank" rel="noopener noreferrer" className="hover:underline">
+            Contact
+          </Link>
+        </div>
       </footer>
     </div>
   );

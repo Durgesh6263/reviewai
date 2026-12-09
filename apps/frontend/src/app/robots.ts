@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next';
 import { getCanonicalSiteUrl } from '@/lib/public-url';
+import { PUBLIC_LEGAL_PATHS } from '@/lib/legal-config';
 
 export default function robots(): MetadataRoute.Robots {
   const baseUrl = getCanonicalSiteUrl();
@@ -8,7 +9,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: '*',
-        allow: ['/', '/pricing', '/login', '/register', '/verify-email'],
+        allow: ['/', '/pricing', '/login', '/register', '/verify-email', ...PUBLIC_LEGAL_PATHS],
         disallow: [
           '/r/',
           '/dashboard/',

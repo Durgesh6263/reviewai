@@ -1,17 +1,21 @@
 import { NextResponse } from 'next/server';
 
 /**
- * STEP 1: BACKEND - Create Order
- * Endpoint: POST /api/create-order
- * Request: { amount (paise), currency, receipt }
- * Return: { order_id, amount, currency }
- * Minimum amount: 100 paise
- * 
- * Security:
- * - Credentials are read exclusively from environment variables
- * - Secret keys are never hardcoded or exposed to the browser
+ * Legacy test order creation endpoint.
+ * Permanently disabled in production and disabled by default to prevent unauthenticated arbitrary-amount Razorpay orders.
  */
 export async function POST(request: Request) {
+  if (process.env.NODE_ENV === 'production' || process.env.ENABLE_TEST_CHECKOUT !== 'true') {
+    return NextResponse.json(
+      {
+        success: false,
+        error: 'Test checkout endpoint is disabled. Please use authenticated billing.',
+        code: 'ENDPOINT_DISABLED',
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await request.json().catch(() => ({}));
     const { amount, currency = 'INR', receipt, notes } = body || {};

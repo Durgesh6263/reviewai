@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { Mail, Lock, Eye, EyeOff, User, Building, Loader2, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
 import { warmUpHostedBackend } from '@/lib/backend-warmup';
+import { LEGAL_POLICY_META } from '@/lib/legal-config';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -89,6 +90,10 @@ function RegisterForm() {
         password: data.password,
         full_name: data.full_name,
         business_name: data.business_name || undefined,
+        accepted_terms: data.terms,
+        accepted_privacy: data.terms,
+        accepted_aup: data.terms,
+        policy_version: LEGAL_POLICY_META.version,
       });
       toast.success('Account created successfully!');
       router.push(redirect);
@@ -320,15 +325,20 @@ function RegisterForm() {
                   className="mt-1 h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500"
                   disabled={isSubmitting || authLoading}
                 />
-                <Label htmlFor="terms" className="text-sm text-secondary-600 dark:text-secondary-400 cursor-pointer">
+                <Label htmlFor="terms" className="text-sm text-secondary-600 dark:text-secondary-400 cursor-pointer leading-relaxed">
                   I agree to the{' '}
-                  <Link href="/terms" className="text-primary-600 hover:text-primary-500 underline">
-                    Terms of Service
-                  </Link>{' '}
-                  and{' '}
-                  <Link href="/privacy" className="text-primary-600 hover:text-primary-500 underline">
+                  <Link href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary-600 hover:text-primary-500 underline">
+                    Terms &amp; Conditions
+                  </Link>
+                  ,{' '}
+                  <Link href="/acceptable-use" target="_blank" rel="noopener noreferrer" className="text-primary-600 hover:text-primary-500 underline">
+                    Acceptable Use Policy
+                  </Link>
+                  , and acknowledge the{' '}
+                  <Link href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary-600 hover:text-primary-500 underline">
                     Privacy Policy
                   </Link>
+                  .
                 </Label>
               </div>
               {errors.terms && (

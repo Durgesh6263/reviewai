@@ -28,6 +28,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/lib/api-client';
+import { LEGAL_POLICY_META } from '@/lib/legal-config';
 import { formatNumber, formatCurrency, cn } from '@/lib/utils';
 import { toast } from 'react-hot-toast';
 
@@ -224,6 +225,7 @@ function BillingPageContent() {
   const [requestModalDurationKey, setRequestModalDurationKey] = useState<string>('6_months');
   const [upgradeMessage, setUpgradeMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [acceptedBillingTerms, setAcceptedBillingTerms] = useState(false);
 
   // Load businesses
   useEffect(() => {
@@ -303,6 +305,10 @@ function BillingPageContent() {
 
   const handleRequestPlan = async () => {
     if (!requestModalPlan) return;
+    if (!acceptedBillingTerms) {
+      toast.error('Please accept the Subscription Agreement and Refund & Cancellation Policy before proceeding.');
+      return;
+    }
     try {
       setIsSubmitting(true);
       const durKey = requestModalPlan.durations?.[requestModalDurationKey]
@@ -325,6 +331,9 @@ function BillingPageContent() {
         is_lifetime: isLifetime,
         plan_version_id: versionId,
         note: upgradeMessage.trim() || undefined,
+        accepted_subscription_agreement: true,
+        accepted_refund_policy: true,
+        legal_policy_version: LEGAL_POLICY_META.version,
       });
 
       toast.success('Your plan activation request has been submitted. An administrator will activate your plan shortly.');
@@ -358,6 +367,10 @@ function BillingPageContent() {
   const handlePayNow = async (targetPlan?: PublicPlan, overrideDurationKey?: string) => {
     const plan = targetPlan || requestModalPlan;
     if (!plan) return;
+    if (!acceptedBillingTerms) {
+      toast.error('Please accept the Subscription Agreement and Refund & Cancellation Policy before checkout.');
+      return;
+    }
 
     try {
       setIsProcessingPayment(true);
@@ -397,6 +410,9 @@ function BillingPageContent() {
         duration_key: resolvedKey,
         is_lifetime: isLifetime,
         plan_version_id: versionId,
+        accepted_subscription_agreement: true,
+        accepted_refund_policy: true,
+        legal_policy_version: LEGAL_POLICY_META.version,
       });
 
       const orderData = orderRes.data?.data || orderRes.data;
@@ -1022,6 +1038,30 @@ function BillingPageContent() {
               </div>
             </div>
           )}
+
+          {/* Mandatory Subscription & Refund Policy Acknowledgement */}
+          <div className="max-w-2xl mx-auto p-3.5 rounded-xl border border-secondary-200 dark:border-secondary-700 bg-secondary-50/70 dark:bg-secondary-900/50 text-left">
+            <label htmlFor="billing-legal-accept" className="flex items-start gap-2.5 text-xs text-secondary-700 dark:text-secondary-300 cursor-pointer leading-relaxed">
+              <input
+                id="billing-legal-accept"
+                type="checkbox"
+                checked={acceptedBillingTerms}
+                onChange={(e) => setAcceptedBillingTerms(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500 shrink-0"
+              />
+              <span>
+                I agree to the{' '}
+                <Link href="/subscription-agreement" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                  Subscription Agreement
+                </Link>{' '}
+                and{' '}
+                <Link href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                  Refund &amp; Cancellation Policy
+                </Link>
+                . I understand plans are one-time fixed-period activations (manual renewal), unused monthly quotas expire each cycle, and applicable taxes apply as disclosed.
+              </span>
+            </label>
+          </div>
         </div>
 
         {/* Dynamic Plan Cards */}
@@ -1115,7 +1155,30 @@ function BillingPageContent() {
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-2">
+                    <div className="p-3 rounded-lg border border-secondary-200 dark:border-secondary-700 bg-secondary-50 dark:bg-secondary-900/50">
+              <label htmlFor="modal-billing-legal-accept" className="flex items-start gap-2.5 text-xs text-secondary-700 dark:text-secondary-300 cursor-pointer leading-relaxed">
+                <input
+                  id="modal-billing-legal-accept"
+                  type="checkbox"
+                  checked={acceptedBillingTerms}
+                  onChange={(e) => setAcceptedBillingTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500 shrink-0"
+                />
+                <span>
+                  I agree to the{' '}
+                  <Link href="/subscription-agreement" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                    Subscription Agreement
+                  </Link>{' '}
+                  and{' '}
+                  <Link href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                    Refund &amp; Cancellation Policy
+                  </Link>
+                  .
+                </span>
+              </label>
+            </div>
+
+            <div className="space-y-2 pt-2">
                       <p className="text-xs font-semibold text-secondary-600 dark:text-secondary-400">Features:</p>
                       {Object.entries(plan.features || {}).map(([key, enabled]) => (
                         <div key={key} className="flex items-center gap-2 text-xs">
@@ -1280,6 +1343,29 @@ function BillingPageContent() {
                 onChange={e => setUpgradeMessage(e.target.value)}
                 disabled={isSubmitting}
               />
+            </div>
+
+            <div className="p-3 rounded-lg border border-secondary-200 dark:border-secondary-700 bg-secondary-50 dark:bg-secondary-900/50">
+              <label htmlFor="modal-billing-legal-accept" className="flex items-start gap-2.5 text-xs text-secondary-700 dark:text-secondary-300 cursor-pointer leading-relaxed">
+                <input
+                  id="modal-billing-legal-accept"
+                  type="checkbox"
+                  checked={acceptedBillingTerms}
+                  onChange={(e) => setAcceptedBillingTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500 shrink-0"
+                />
+                <span>
+                  I agree to the{' '}
+                  <Link href="/subscription-agreement" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                    Subscription Agreement
+                  </Link>{' '}
+                  and{' '}
+                  <Link href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 underline font-medium">
+                    Refund &amp; Cancellation Policy
+                  </Link>
+                  .
+                </span>
+              </label>
             </div>
 
             <div className="space-y-2 pt-2">

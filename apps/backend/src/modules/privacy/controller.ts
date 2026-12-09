@@ -110,70 +110,60 @@ export class PrivacyController {
 
   /**
    * GET /privacy/info
-   * Get information about data processing (GDPR Articles 13/14)
+   * Get information about data processing for Review Pilot (ReviewAI)
    */
   async getPrivacyInfo(_req: Request, res: Response, _next: NextFunction): Promise<void> {
     const privacyInfo = {
-      data_controller: {
-        name: 'ReviewAI',
-        contact: 'privacy@reviewai.com',
-        dpo: 'dpo@reviewai.com',
+      service_provider: {
+        legal_name: 'Project Alpha IT Solutions',
+        legal_structure: 'Sole Proprietorship',
+        proprietor: 'Devanshi Nema',
+        grievance_officer: 'Devanshi Nema',
+        grievance_officer_designation: 'Proprietor & Grievance Officer',
+        product: 'Review Pilot (ReviewAI)',
+        country: 'India',
+        business_address:
+          '09, Shujalpur Vale Nema Ji, Purana Bus Stand, A.B. Road, Sarangpur, District Rajgarh, Madhya Pradesh – 465697, India',
+        udyam_registration: 'Completed (MSME-DFO Jurisdiction: Indore, Madhya Pradesh)',
+        contact: 'projectalphaitsolution@gmail.com',
+        phone: '+91 8839660512',
+        policy_version: '1.0',
+        effective_date: '2026-12-09',
       },
       purposes: [
         {
-          purpose: 'Provide review generation service',
-          legal_basis: 'Contract performance (GDPR Art. 6(1)(b))',
-          data_categories: ['Business info', 'QR scan data', 'Review content', 'Usage metrics'],
-          retention: '2 years for analytics, 7 years for audit logs',
+          purpose: 'Provide QR feedback and AI/template-assisted review drafting service',
+          data_categories: ['Business info', 'QR scan logs', 'Ratings, tags & review drafts', 'Usage metrics'],
         },
         {
           purpose: 'Billing and subscription management',
-          legal_basis: 'Contract performance (GDPR Art. 6(1)(b))',
-          data_categories: ['Business info', 'Payment data (via Stripe)', 'Subscription details'],
-          retention: 'Duration of contract + 7 years for tax compliance',
+          data_categories: ['Business info', 'Razorpay order & payment references', 'Subscription history'],
         },
         {
-          purpose: 'Security and fraud prevention',
-          legal_basis: 'Legitimate interest (GDPR Art. 6(1)(f))',
+          purpose: 'Security, audit trails, and fraud prevention',
           data_categories: ['IP addresses', 'User agents', 'Audit logs'],
-          retention: '7 years',
-        },
-        {
-          purpose: 'Service improvement and analytics',
-          legal_basis: 'Legitimate interest (GDPR Art. 6(1)(f))',
-          data_categories: ['Aggregated usage metrics', 'Feature usage'],
-          retention: '2 years',
         },
       ],
-      subprocessors: [
-        { name: 'Supabase', purpose: 'Database, authentication, storage', location: 'EU/US', dpa: true },
-        { name: 'Stripe', purpose: 'Payment processing', location: 'US', dpa: true },
-        { name: 'OpenAI', purpose: 'AI review generation', location: 'US', dpa: true },
-        { name: 'Google (Gemini)', purpose: 'AI review generation (fallback)', location: 'US', dpa: true },
-        { name: 'Resend', purpose: 'Transactional email', location: 'US', dpa: true },
-        { name: 'Vercel', purpose: 'Frontend hosting', location: 'Global', dpa: true },
+      service_providers: [
+        { name: 'Supabase', purpose: 'PostgreSQL database and storage infrastructure' },
+        { name: 'Google (Gemini API)', purpose: 'AI-assisted review draft generation (with local template fallback)' },
+        { name: 'Razorpay', purpose: 'Payment gateway processing (INR)' },
+        { name: 'Vercel', purpose: 'Frontend web hosting' },
+        { name: 'Render', purpose: 'Backend API hosting' },
+        { name: 'Sentry', purpose: 'Application error monitoring (cookies stripped)' },
+        { name: 'Resend', purpose: 'Configured for transactional email delivery' },
       ],
       user_rights: [
-        'Right to access (Article 15) - GET /privacy/export',
-        'Right to rectification (Article 16) - PATCH /auth/me',
-        'Right to erasure (Article 17) - DELETE /privacy/account',
-        'Right to restriction of processing (Article 18)',
-        'Right to data portability (Article 20) - GET /privacy/export',
-        'Right to object (Article 21)',
-        'Right to withdraw consent',
-        'Right to lodge complaint with supervisory authority',
+        'Account data export - GET /privacy/export',
+        'Profile rectification - PATCH /auth/me',
+        'Account deletion - DELETE /privacy/account?confirmed=true (or via projectalphaitsolution@gmail.com)',
+        'Business data deletion - DELETE /privacy/business/:businessId?confirmed=true (or via projectalphaitsolution@gmail.com)',
+        'Privacy inquiries and grievance redressal - projectalphaitsolution@gmail.com',
       ],
-      retention_periods: {
-        analytics_data: '2 years (partitioned monthly)',
-        audit_logs: '7 years (compliance requirement)',
-        subscription_data: 'Contract duration + 7 years (tax)',
-        user_account: 'Account lifetime + 30 days grace period',
-        scan_logs: '2 years (partitioned monthly)',
-        review_sessions: '2 years (partitioned monthly)',
-      },
-      international_transfers: {
-        adequacy_decisions: ['US (EU-US Data Privacy Framework for certified companies)'],
-        safeguards: ['Standard Contractual Clauses (SCCs)', 'Data Processing Agreements (DPAs)'],
+      policies: {
+        privacy_policy: 'https://www.review-pilot.store/privacy',
+        data_deletion_policy: 'https://www.review-pilot.store/data-deletion',
+        contact: 'https://www.review-pilot.store/contact',
       },
     };
 

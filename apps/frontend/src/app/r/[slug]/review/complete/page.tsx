@@ -70,7 +70,11 @@ export default function ReviewCompletePage() {
   }, [slug]);
 
   const handleCopyReview = async () => {
-    const textToCopy = reviewText || 'Great experience!';
+    const textToCopy = reviewText.trim();
+    if (!textToCopy) {
+      toast.error('Please enter a review first');
+      return;
+    }
     const res = await copyTextToClipboard(textToCopy, textareaRef.current);
     if (res.success) {
       setIsCopied(true);

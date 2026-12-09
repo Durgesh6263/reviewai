@@ -39,6 +39,17 @@ export const registerSchema = z.object({
     email: emailSchema,
     password: passwordSchema,
     full_name: nameSchema,
+    business_name: z.string().trim().max(255).optional(),
+    accepted_terms: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Terms & Conditions' }),
+    }),
+    accepted_privacy: z.literal(true, {
+      errorMap: () => ({ message: 'You must acknowledge the Privacy Policy' }),
+    }),
+    accepted_aup: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Acceptable Use Policy' }),
+    }),
+    policy_version: z.string().trim().max(32).optional(),
   }),
 });
 

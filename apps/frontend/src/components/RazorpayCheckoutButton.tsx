@@ -20,6 +20,7 @@ export interface RazorpayCheckoutButtonProps {
   themeColor?: string;
   buttonText?: string;
   className?: string;
+  disabled?: boolean;
   onSuccess?: (data: { order_id: string; payment_id: string; signature: string }) => void;
   onError?: (error: any) => void;
   onCancel?: () => void;
@@ -56,6 +57,7 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
   themeColor = '#4F46E5',
   buttonText = 'Pay with Razorpay',
   className = '',
+  disabled = false,
   onSuccess,
   onError,
   onCancel,
@@ -235,7 +237,7 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
   return (
     <Button
       onClick={handleCheckout}
-      disabled={isLoading || amountPaise < 100}
+      disabled={disabled || isLoading || amountPaise < 100}
       className={`inline-flex items-center justify-center gap-2 font-medium transition-all ${className}`}
     >
       {isLoading ? (

@@ -8,7 +8,7 @@ export const metadata: Metadata = {
     absolute: 'Transparent Plans & Pricing — ReviewAI',
   },
   description:
-    'Explore ReviewAI pricing plans starting from Free (₹0) to Enterprise (₹4,999/mo). Compare monthly and annual billing options with AI review generation and QR quotas.',
+    'Explore Review Pilot (ReviewAI) subscription plans including Free Trial, Base, Pro, and Unlimited options in INR with QR scan and AI review quotas.',
   alternates: {
     canonical: 'https://www.review-pilot.store/pricing',
   },
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     siteName: 'ReviewAI',
     title: 'Transparent Plans & Pricing — ReviewAI',
     description:
-      'Explore ReviewAI pricing plans starting from Free (₹0) to Enterprise (₹4,999/mo). Compare monthly and annual billing options with AI review generation and QR quotas.',
+      'Explore Review Pilot (ReviewAI) subscription plans including Free Trial, Base, Pro, and Unlimited options in INR with QR scan and AI review quotas.',
     url: 'https://www.review-pilot.store/pricing',
     images: [
       {
@@ -33,7 +33,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'Transparent Plans & Pricing — ReviewAI',
     description:
-      'Explore ReviewAI pricing plans starting from Free (₹0) to Enterprise (₹4,999/mo). Compare monthly and annual billing options with AI review generation and QR quotas.',
+      'Explore Review Pilot (ReviewAI) subscription plans including Free Trial, Base, Pro, and Unlimited options in INR with QR scan and AI review quotas.',
     images: ['https://www.review-pilot.store/og-image.png'],
   },
 };
@@ -52,7 +52,7 @@ export default function PricingLayout({
         name: 'Can I change plans later?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'Yes, you can upgrade or downgrade at any time. Upgrades take effect immediately, while downgrades apply at the start of your next billing cycle.',
+          text: 'Yes. Once your current subscription period ends or its quota is exhausted, you can choose a new plan or duration from your Billing dashboard while existing active subscriptions retain their purchased entitlements.',
         },
       },
       {
@@ -60,15 +60,15 @@ export default function PricingLayout({
         name: 'What happens when I hit my plan limits?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: "When you reach your monthly QR scan or AI generation limit, new scans/generations will be blocked until your limit resets or you upgrade. You'll see a clear notification with upgrade options.",
+          text: 'When you reach your monthly QR scan or AI generation limit, that service pauses until your next monthly reset or plan upgrade.',
         },
       },
       {
         '@type': 'Question',
-        name: 'Is there a free trial for paid plans?',
+        name: 'Is there a free trial?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'We offer a permanently Free plan with 50 QR scans and 20 AI review generations per month so you can test all core features before upgrading.',
+          text: 'Eligible new businesses can evaluate Review Pilot using the configurable Free Trial shown on the Pricing page before purchasing a paid plan.',
         },
       },
       {
@@ -76,15 +76,15 @@ export default function PricingLayout({
         name: 'What payment methods do you accept?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'We accept UPI, debit cards, credit cards, and net banking via secure Razorpay checkout.',
+          text: 'We accept UPI, debit cards, credit cards, net banking, and supported wallets in INR via secure Razorpay checkout.',
         },
       },
       {
         '@type': 'Question',
-        name: 'Can I cancel my subscription?',
+        name: 'Are subscriptions automatically renewed?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'Yes, you can cancel anytime from your dashboard settings. You retain access to your plan features until the end of your billing period.',
+          text: 'Paid plans are activated on a one-time fixed-duration or lifetime basis with manual renewal unless a recurring mandate is separately authorized.',
         },
       },
     ],
