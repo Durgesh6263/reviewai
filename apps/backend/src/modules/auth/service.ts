@@ -24,6 +24,10 @@ import {
 } from './types';
 import { AppError, AuthenticationError, ValidationError, NotFoundError, ConflictError } from '../../shared/exceptions';
 import { logger } from '../../shared/logger';
+import { resendEmailService } from '../../shared/email/resend-service';
+
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000; // 60 seconds per-account cooldown
 
 export class AuthService {
   static instance: AuthService | null = null;
@@ -342,64 +346,159 @@ export class AuthService {
   }
 
   /**
-   * Request password reset
+   * Request password reset (anti-enumeration, hashed single-use token, cooldown protected)
    */
   async forgotPassword(email: string): Promise<void> {
+    const normalizedEmail = email.trim().toLowerCase();
     const { data: user } = await this.supabase
       .from('users')
-      .select('id, email')
-      .eq('email', email)
+      .select('id, email, full_name, password_reset_expires')
+      .eq('email', normalizedEmail)
       .is('deleted_at', null)
-      .single();
+      .maybeSingle();
 
     // Always return success to prevent email enumeration
     if (!user) return;
 
-    // Generate reset token
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+    // Enforce per-account cooldown to prevent email bombing and protect Resend free-tier quota
+    if (user.password_reset_expires) {
+      const existingExpiresMs = new Date(user.password_reset_expires).getTime();
+      const issuedAtMs = existingExpiresMs - PASSWORD_RESET_TTL_MS;
+      if (Number.isFinite(issuedAtMs) && existingExpiresMs > Date.now() && Date.now() - issuedAtMs < PASSWORD_RESET_COOLDOWN_MS) {
+        logger.debug({ userId: user.id }, 'Password reset cooldown active; skipping duplicate email');
+        return;
+      }
+    }
 
-    await this.supabase
+    // Generate cryptographically random token and store ONLY its SHA-256 hash
+    const rawResetToken = crypto.randomBytes(32).toString('hex');
+    const resetTokenHash = this.hashToken(rawResetToken);
+    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+
+    const { error: updateErr } = await this.supabase
       .from('users')
       .update({
-        password_reset_token: resetToken,
+        password_reset_token: resetTokenHash,
         password_reset_expires: expiresAt.toISOString(),
       })
-      .eq('id', user.id);
+      .eq('id', user.id)
+      .is('deleted_at', null);
 
-    // TODO: Send password reset email
-    // await this.emailService.sendPasswordResetEmail(email, resetToken);
+    if (updateErr) {
+      logger.error({ userId: user.id, code: updateErr.code }, 'Failed to store password reset token');
+      return;
+    }
+
+    const baseFrontendUrl = this.resolveFrontendBaseUrl();
+    const resetUrl = `${baseFrontendUrl}/reset-password?token=${encodeURIComponent(rawResetToken)}`;
+
+    const emailResult = await resendEmailService.sendPasswordResetEmail({
+      toEmail: user.email,
+      resetUrl,
+      recipientName: user.full_name,
+      expiresMinutes: Math.round(PASSWORD_RESET_TTL_MS / 60000),
+    });
+
+    if (!emailResult.sent) {
+      // Clear unused token so user is not locked in cooldown if email delivery is misconfigured
+      await this.supabase
+        .from('users')
+        .update({
+          password_reset_token: null,
+          password_reset_expires: null,
+        })
+        .eq('id', user.id)
+        .eq('password_reset_token', resetTokenHash);
+    }
   }
 
   /**
-   * Reset password with token
+   * Verify password reset token validity (without exposing user details)
    */
-  async resetPassword(token: string, newPassword: string): Promise<void> {
+  async verifyResetToken(token: string): Promise<void> {
+    const trimmed = typeof token === 'string' ? token.trim() : '';
+    if (!/^[a-f0-9]{64}$/i.test(trimmed)) {
+      throw new ValidationError('Invalid or expired reset token');
+    }
+
+    const tokenHash = this.hashToken(trimmed);
     const { data: user } = await this.supabase
       .from('users')
       .select('id')
-      .eq('password_reset_token', token)
+      .eq('password_reset_token', tokenHash)
       .gt('password_reset_expires', new Date().toISOString())
       .is('deleted_at', null)
-      .single();
+      .maybeSingle();
 
     if (!user) {
+      throw new ValidationError('Invalid or expired reset token');
+    }
+  }
+
+  /**
+   * Reset password with single-use token and atomically revoke all existing refresh sessions
+   */
+  async resetPassword(token: string, newPassword: string): Promise<void> {
+    const trimmed = typeof token === 'string' ? token.trim() : '';
+    if (!/^[a-f0-9]{64}$/i.test(trimmed)) {
+      throw new ValidationError('Invalid or expired reset token');
+    }
+
+    const tokenHash = this.hashToken(trimmed);
+
+    // Atomically claim and invalidate the single-use reset token before hashing/updating password
+    // so concurrent requests using the same token cannot both succeed.
+    const { data: claimedUser, error: claimErr } = await this.supabase
+      .from('users')
+      .update({
+        password_reset_token: null,
+        password_reset_expires: null,
+      })
+      .eq('password_reset_token', tokenHash)
+      .gt('password_reset_expires', new Date().toISOString())
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle();
+
+    if (claimErr) {
+      logger.error({ code: claimErr.code, err: claimErr.message }, 'Failed atomic password reset token claim');
+      throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
+    }
+
+    if (!claimedUser) {
       throw new ValidationError('Invalid or expired reset token');
     }
 
     const password_hash = await bcrypt.hash(newPassword, AUTH_CONSTANTS.BCRYPT_ROUNDS);
 
     const { error: resetErr } = await this.supabase.rpc('update_password_and_revoke_sessions', {
-      p_user_id: user.id,
+      p_user_id: claimedUser.id,
       p_password_hash: password_hash,
       p_reason: 'password_reset',
       p_clear_reset_fields: true,
     });
 
     if (resetErr) {
-      logger.error({ code: resetErr.code, err: resetErr.message, userId: user.id }, 'Failed transactional password reset');
+      logger.error({ code: resetErr.code, err: resetErr.message, userId: claimedUser.id }, 'Failed transactional password reset');
       throw new AppError('Authentication service temporarily unavailable', 503, 'SERVICE_UNAVAILABLE');
     }
+
+    this.invalidateAccountStatusCache(claimedUser.id);
+    logger.info({ userId: claimedUser.id }, 'Password reset completed and active sessions revoked');
+  }
+
+  private resolveFrontendBaseUrl(): string {
+    const configured = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map((item) => item.trim())
+      .find((item) => item.startsWith('http://') || item.startsWith('https://'));
+
+    if (configured && !(process.env.NODE_ENV === 'production' && configured.includes('localhost'))) {
+      return configured.replace(/\/+$/, '');
+    }
+    return process.env.NODE_ENV === 'production'
+      ? 'https://www.review-pilot.store'
+      : 'http://localhost:3000';
   }
 
   /**

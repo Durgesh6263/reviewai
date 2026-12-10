@@ -12,6 +12,7 @@ import {
   loginSchema,
   refreshTokenSchema,
   forgotPasswordSchema,
+  verifyResetTokenSchema,
   resetPasswordSchema,
   verifyEmailSchema,
   changePasswordSchema,
@@ -47,13 +48,21 @@ export function createAuthRoutes(
 
   router.post(
     '/forgot-password',
-    middleware.authRateLimit(10, 60 * 60 * 1000), // 10 attempts per hour
+    middleware.authRateLimit(5, 60 * 60 * 1000, { resetOnSuccess: false, ipMaxAttempts: 15 }),
     middleware.validate(forgotPasswordSchema),
     controller.forgotPassword
   );
 
   router.post(
+    '/verify-reset-token',
+    middleware.authRateLimit(20, 15 * 60 * 1000, { resetOnSuccess: false }),
+    middleware.validate(verifyResetTokenSchema),
+    controller.verifyResetToken
+  );
+
+  router.post(
     '/reset-password',
+    middleware.authRateLimit(10, 15 * 60 * 1000, { resetOnSuccess: false }),
     middleware.validate(resetPasswordSchema),
     controller.resetPassword
   );

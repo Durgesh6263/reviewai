@@ -47,7 +47,8 @@ const envSchema = z.object({
 
   // Email (optional in dev)
   RESEND_API_KEY: z.string().optional(),
-  EMAIL_FROM: z.string().default('noreply@reviewai.com'),
+  EMAIL_FROM: z.string().default('Review Pilot <noreply@review-pilot.store>'),
+  EMAIL_FROM_NAME: z.string().optional(),
 
   // Rate Limiting
   RATE_LIMIT_WINDOW_MS: z.coerce.number().default(900000),

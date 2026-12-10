@@ -51,6 +51,10 @@ export default function ForgotPasswordPage() {
       reset();
     } catch (error: any) {
       const status = error.response?.status;
+      if (status === 429) {
+        toast.error('Too many reset requests. Please wait a bit before trying again.');
+        return;
+      }
       if (status === 502 || status === 503 || status === 504) {
         toast.error('Password reset service is warming up or temporarily unreachable. Please try again in a few moments.');
         return;

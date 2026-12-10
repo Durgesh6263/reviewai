@@ -11,6 +11,7 @@ import {
   LoginInput,
   RefreshTokenInput,
   ForgotPasswordInput,
+  VerifyResetTokenInput,
   ResetPasswordInput,
   VerifyEmailInput,
   ChangePasswordInput,
@@ -100,6 +101,20 @@ export class AuthController {
       await this.authService.forgotPassword(data.email);
       // Always return success to prevent email enumeration
       ApiResponse.ok(res, null, 'If the email exists, a password reset link has been sent');
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * POST /auth/verify-reset-token
+   * Validate password reset token before rendering reset form
+   */
+  verifyResetToken = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data: VerifyResetTokenInput = req.body;
+      await this.authService.verifyResetToken(data.token);
+      ApiResponse.ok(res, { valid: true }, 'Reset token is valid');
     } catch (error) {
       next(error);
     }

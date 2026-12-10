@@ -17,6 +17,7 @@ import { TokenPayload } from './modules/auth/types';
 import { supabaseAdmin, checkSupabaseHealth } from './config/supabase';
 import { logger, getRequestLogger } from './shared/logger';
 import { requestIdMiddleware, requestLoggingMiddleware } from './shared/middleware/requestId';
+import { resendEmailService } from './shared/email/resend-service';
 import { initSentry, Sentry } from './config/sentry';
 
 // Import module routes
@@ -268,20 +269,7 @@ async function checkExternalDependencies(): Promise<Record<string, { healthy: bo
   }
 
   // Check Resend (email)
-  if (process.env.RESEND_API_KEY) {
-    const start = Date.now();
-    try {
-      const response = await fetch('https://api.resend.com/domains', {
-        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}` },
-        signal: AbortSignal.timeout(5000),
-      });
-      results.resend = { healthy: response.ok, latency: Date.now() - start, error: response.ok ? undefined : `HTTP ${response.status}` };
-    } catch (error) {
-      results.resend = { healthy: false, latency: Date.now() - start, error: (error as Error).message };
-    }
-  } else {
-    results.resend = { healthy: true, error: 'not configured' };
-  }
+  results.resend = await resendEmailService.checkHealth();
 
   return results;
 }

@@ -147,12 +147,18 @@ export class AuthMiddleware {
   };
 
   /**
-   * Rate limiting for auth endpoints (login, register, forgot-password)
+   * Rate limiting for auth endpoints (login, register, forgot-password, reset-password)
    * Keyed by client IP + normalized email to prevent users sharing an IP from blocking each other.
-   * Resets failed attempt counter on successful authentication so legitimate users are not penalized.
+   * For anti-enumeration endpoints (like forgot-password), pass { resetOnSuccess: false } so
+   * HTTP 200 responses still increment and enforce the window limit plus a per-IP cap.
    */
-  authRateLimit = (maxAttempts = 15, windowMs = 15 * 60 * 1000) => {
+  authRateLimit = (
+    maxAttempts = 15,
+    windowMs = 15 * 60 * 1000,
+    options: { resetOnSuccess?: boolean; ipMaxAttempts?: number } = {}
+  ) => {
     const attempts = new Map<string, { count: number; resetAt: number }>();
+    const resetOnSuccess = options.resetOnSuccess !== false;
 
     return (req: Request, res: Response, next: NextFunction): void => {
       // In development / testing environments, ensure generous threshold so normal work/tests aren't blocked
@@ -180,12 +186,32 @@ export class AuthMiddleware {
         record.count++;
       }
 
-      // If authentication succeeds (HTTP 2xx), clear failed attempt counter immediately
-      res.on('finish', () => {
-        if (res.statusCode < 400) {
-          attempts.delete(key);
+      if (!resetOnSuccess && email) {
+        const ipKey = `ip:${clientIp}`;
+        const ipMax = isDev
+          ? Math.max(options.ipMaxAttempts ?? maxAttempts * 3, 100)
+          : (options.ipMaxAttempts ?? maxAttempts * 3);
+        const ipRecord = attempts.get(ipKey);
+        if (!ipRecord || now > ipRecord.resetAt) {
+          attempts.set(ipKey, { count: 1, resetAt: now + windowMs });
+        } else {
+          if (ipRecord.count >= ipMax) {
+            const retryAfter = Math.ceil((ipRecord.resetAt - now) / 1000);
+            res.set('Retry-After', retryAfter.toString());
+            throw new RateLimitError('Too many attempts. Please try again later.', retryAfter);
+          }
+          ipRecord.count++;
         }
-      });
+      }
+
+      // If authentication succeeds (HTTP 2xx), clear failed attempt counter immediately when appropriate
+      if (resetOnSuccess) {
+        res.on('finish', () => {
+          if (res.statusCode < 400) {
+            attempts.delete(key);
+          }
+        });
+      }
 
       next();
     };
