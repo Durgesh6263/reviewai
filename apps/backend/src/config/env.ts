@@ -37,7 +37,8 @@ const envSchema = z.object({
   GEMINI_FREE_RPM_LIMIT: z.coerce.number().int().min(1).optional(),
   GEMINI_FREE_RPD_LIMIT: z.coerce.number().int().min(1).optional(),
 
-  // Billing (Stripe & Razorpay)
+  // Billing (Razorpay active; legacy Stripe disabled by default)
+  FEATURE_STRIPE_BILLING: z.string().default('false'),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PUBLISHABLE_KEY: z.string().optional(),

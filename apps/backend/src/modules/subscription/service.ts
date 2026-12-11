@@ -28,15 +28,25 @@ import {
 import { NotFoundError, ValidationError, ConflictError, AppError } from '../../shared/exceptions';
 
 export class SubscriptionService {
-  private stripe: Stripe;
+  private stripe: Stripe | null = null;
 
   constructor(
     private supabase: SupabaseClient,
-    stripeSecretKey: string
+    stripeSecretKey?: string
   ) {
-    this.stripe = new Stripe(stripeSecretKey, {
-      apiVersion: '2023-10-16',
-    });
+    const trimmedKey = stripeSecretKey?.trim();
+    if (process.env.FEATURE_STRIPE_BILLING === 'true' && trimmedKey) {
+      this.stripe = new Stripe(trimmedKey, {
+        apiVersion: '2023-10-16',
+      });
+    }
+  }
+
+  private requireStripe(): Stripe {
+    if (!this.stripe) {
+      throw new AppError('Legacy Stripe billing is disabled. Use Razorpay subscription billing.', 403, 'ENDPOINT_DISABLED');
+    }
+    return this.stripe;
   }
 
   /**
@@ -143,7 +153,8 @@ export class SubscriptionService {
     let stripeCustomerId = business.stripe_customer_id;
 
     if (!stripeCustomerId) {
-      const customer = await this.stripe.customers.create({
+      const stripe = this.requireStripe();
+      const customer = await stripe.customers.create({
         email: business.email,
         name: business.name,
         metadata: { business_id: business.id },
@@ -187,7 +198,8 @@ export class SubscriptionService {
         subscriptionParams.default_payment_method = payment_method_id;
       }
 
-      const stripeSubscription = await this.stripe.subscriptions.create(subscriptionParams);
+      const stripe = this.requireStripe();
+      const stripeSubscription = await stripe.subscriptions.create(subscriptionParams);
       stripeSubscriptionId = stripeSubscription.id;
       status = stripeSubscription.status as SubscriptionStatus;
       currentPeriodStart = new Date(stripeSubscription.current_period_start * 1000).toISOString();
@@ -247,10 +259,11 @@ export class SubscriptionService {
       }
 
       // Update Stripe subscription
+      const stripe = this.requireStripe();
       const newPriceId = await this.getOrCreatePriceId(data.plan, 'monthly');
-      await this.stripe.subscriptions.update(stripeSubscriptionId, {
+      await stripe.subscriptions.update(stripeSubscriptionId, {
         items: [{
-          id: (await this.stripe.subscriptions.retrieve(stripeSubscriptionId)).items.data[0].id,
+          id: (await stripe.subscriptions.retrieve(stripeSubscriptionId)).items.data[0].id,
           price: newPriceId,
         }],
         proration_behavior: 'create_prorations',
@@ -266,7 +279,8 @@ export class SubscriptionService {
         throw new ValidationError('Cannot modify cancel setting for free subscription');
       }
 
-      await this.stripe.subscriptions.update(stripeSubscriptionId, {
+      const stripe = this.requireStripe();
+      await stripe.subscriptions.update(stripeSubscriptionId, {
         cancel_at_period_end: data.cancel_at_period_end,
       });
 
@@ -326,10 +340,11 @@ export class SubscriptionService {
       throw new ValidationError('Cannot cancel free subscription');
     }
 
+    const stripe = this.requireStripe();
     if (data.immediately) {
-      await this.stripe.subscriptions.cancel(stripeSubscriptionId);
+      await stripe.subscriptions.cancel(stripeSubscriptionId);
     } else {
-      await this.stripe.subscriptions.update(stripeSubscriptionId, {
+      await stripe.subscriptions.update(stripeSubscriptionId, {
         cancel_at_period_end: true,
       });
     }
@@ -382,7 +397,8 @@ export class SubscriptionService {
     let stripeCustomerId = business.stripe_customer_id;
 
     if (!stripeCustomerId) {
-      const customer = await this.stripe.customers.create({
+      const stripe = this.requireStripe();
+      const customer = await stripe.customers.create({
         email: business.email,
         name: business.name,
         metadata: { business_id: business.id },
@@ -397,7 +413,8 @@ export class SubscriptionService {
 
     const priceId = await this.getOrCreatePriceId(plan, 'monthly');
 
-    const session = await this.stripe.checkout.sessions.create({
+    const stripe = this.requireStripe();
+    const session = await stripe.checkout.sessions.create({
       customer: stripeCustomerId,
       mode: 'subscription',
       line_items: [{ price: priceId, quantity: 1 }],
@@ -426,7 +443,8 @@ export class SubscriptionService {
       throw new NotFoundError('No billing account found');
     }
 
-    const session = await this.stripe.billingPortal.sessions.create({
+    const stripe = this.requireStripe();
+    const session = await stripe.billingPortal.sessions.create({
       customer: subscription.stripe_customer_id,
       return_url: returnUrl || `${process.env.FRONTEND_URL}/dashboard/billing`,
     });
@@ -435,32 +453,71 @@ export class SubscriptionService {
   }
 
   /**
-   * Get invoices for a subscription
+   * Get invoices for a subscription (always returns DB/Razorpay invoices even when Stripe is disabled)
    */
   async getInvoices(subscriptionId: string): Promise<Invoice[]> {
     const subscription = await this.getSubscription(subscriptionId);
 
-    if (!subscription.stripe_customer_id) {
-      return [];
+    const filterCol = subscription.business_id ? 'business_id' : 'subscription_id';
+    const filterVal = subscription.business_id || subscriptionId;
+
+    const { data: dbRows, error: dbErr } = await this.supabase
+      .from('invoices')
+      .select('*')
+      .eq(filterCol, filterVal)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (dbErr) {
+      throw new AppError('Failed to fetch invoices', 500, 'INVOICE_FETCH_FAILED');
     }
 
-    const invoices = await this.stripe.invoices.list({
+    const dbInvoices: Invoice[] = (dbRows || []).map((row: any) => ({
+      id: row.id,
+      subscription_id: row.subscription_id || subscriptionId,
+      invoice_number: row.invoice_number || undefined,
+      amount: Number(row.amount_paid_cents ?? row.amount_cents ?? 0),
+      currency: String(row.currency || 'INR').toUpperCase(),
+      status: row.status as Invoice['status'],
+      invoice_url: row.hosted_invoice_url || '',
+      pdf_url: row.invoice_pdf_url || '',
+      period_start: row.period_start,
+      period_end: row.period_end,
+      paid_at: row.paid_at || null,
+      created_at: row.created_at,
+    }));
+
+    if (!this.stripe || !subscription.stripe_customer_id) {
+      return dbInvoices;
+    }
+
+    const seenExternalIds = new Set(
+      (dbRows || []).map((row: any) => row.stripe_invoice_id).filter(Boolean)
+    );
+
+    const stripeInvoices = await this.stripe.invoices.list({
       customer: subscription.stripe_customer_id,
       limit: 50,
     });
 
-    return invoices.data.map(inv => ({
-      id: inv.id,
-      subscription_id: subscriptionId,
-      amount: inv.amount_paid,
-      currency: inv.currency.toUpperCase(),
-      status: inv.status as Invoice['status'],
-      invoice_url: inv.hosted_invoice_url || '',
-      pdf_url: inv.invoice_pdf || '',
-      period_start: new Date(inv.period_start * 1000).toISOString(),
-      period_end: new Date(inv.period_end * 1000).toISOString(),
-      created_at: new Date(inv.created * 1000).toISOString(),
-    }));
+    const mergedStripe: Invoice[] = stripeInvoices.data
+      .filter((inv) => !seenExternalIds.has(inv.id))
+      .map((inv) => ({
+        id: inv.id,
+        subscription_id: subscriptionId,
+        amount: inv.amount_paid,
+        currency: inv.currency.toUpperCase(),
+        status: inv.status as Invoice['status'],
+        invoice_url: inv.hosted_invoice_url || '',
+        pdf_url: inv.invoice_pdf || '',
+        period_start: new Date(inv.period_start * 1000).toISOString(),
+        period_end: new Date(inv.period_end * 1000).toISOString(),
+        created_at: new Date(inv.created * 1000).toISOString(),
+      }));
+
+    return [...dbInvoices, ...mergedStripe].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
   }
 
   /**
@@ -603,14 +660,15 @@ export class SubscriptionService {
 
     if (!priceId) {
       // Create price if not exists
+      const stripe = this.requireStripe();
       const amount = getPlanPrice(plan, interval);
-      const product = await this.stripe.products.create({
+      const product = await stripe.products.create({
         name: `ReviewAI ${SUBSCRIPTION_CONSTANTS.PLANS[plan].name}`,
         metadata: { plan, interval },
       });
 
       const stripeInterval = interval === 'monthly' ? 'month' : 'year';
-      const price = await this.stripe.prices.create({
+      const price = await stripe.prices.create({
         product: product.id,
         unit_amount: amount,
         currency: 'usd',
@@ -698,7 +756,8 @@ export class SubscriptionService {
   private async handlePaymentSucceeded(invoice: Stripe.Invoice): Promise<void> {
     if (!invoice.subscription) return;
 
-    const stripeSub = await this.stripe.subscriptions.retrieve(invoice.subscription as string);
+    const stripe = this.requireStripe();
+    const stripeSub = await stripe.subscriptions.retrieve(invoice.subscription as string);
     await this.syncSubscriptionFromStripe(stripeSub);
   }
 
@@ -708,7 +767,8 @@ export class SubscriptionService {
   private async handlePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
     if (!invoice.subscription) return;
 
-    const stripeSub = await this.stripe.subscriptions.retrieve(invoice.subscription as string);
+    const stripe = this.requireStripe();
+    const stripeSub = await stripe.subscriptions.retrieve(invoice.subscription as string);
     await this.syncSubscriptionFromStripe(stripeSub);
   }
 

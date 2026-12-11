@@ -203,22 +203,34 @@ app.use(globalLimiter);
 // ============================================================================
 
 // Check external dependency health
-async function checkExternalDependencies(): Promise<Record<string, { healthy: boolean; latency?: number; error?: string }>> {
-  const results: Record<string, { healthy: boolean; latency?: number; error?: string }> = {};
+async function checkExternalDependencies(): Promise<
+  Record<string, { healthy: boolean; latency?: number; error?: string; status?: string; note?: string }>
+> {
+  const results: Record<string, { healthy: boolean; latency?: number; error?: string; status?: string; note?: string }> = {};
 
-  // Check Stripe
-  if (process.env.STRIPE_SECRET_KEY) {
+  // Check Stripe (only when legacy FEATURE_STRIPE_BILLING is explicitly enabled)
+  if (process.env.FEATURE_STRIPE_BILLING !== 'true') {
+    results.stripe = {
+      healthy: true,
+      status: 'disabled',
+      note: 'Stripe billing disabled (FEATURE_STRIPE_BILLING=false)',
+    };
+  } else if (process.env.STRIPE_SECRET_KEY?.trim()) {
     const start = Date.now();
     try {
       const { Stripe } = await import('stripe');
-      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2023-10-16' });
+      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY.trim(), { apiVersion: '2023-10-16' });
       await stripe.accounts.retrieve();
-      results.stripe = { healthy: true, latency: Date.now() - start };
+      results.stripe = { healthy: true, status: 'enabled', latency: Date.now() - start };
     } catch (error) {
-      results.stripe = { healthy: false, latency: Date.now() - start, error: (error as Error).message };
+      results.stripe = { healthy: false, status: 'unhealthy', latency: Date.now() - start, error: (error as Error).message };
     }
   } else {
-    results.stripe = { healthy: true, error: 'not configured' };
+    results.stripe = {
+      healthy: false,
+      status: 'misconfigured',
+      error: 'STRIPE_SECRET_KEY is required when FEATURE_STRIPE_BILLING=true',
+    };
   }
 
   // Check OpenAI
@@ -427,7 +439,7 @@ const analyticsService = new AnalyticsService(supabaseAdmin);
 const analyticsController = new AnalyticsController(analyticsService);
 
 // Subscription module
-const subscriptionService = new SubscriptionService(supabaseAdmin, process.env.STRIPE_SECRET_KEY!);
+const subscriptionService = new SubscriptionService(supabaseAdmin, process.env.STRIPE_SECRET_KEY);
 const subscriptionController = new SubscriptionController(subscriptionService);
 
 // Admin module

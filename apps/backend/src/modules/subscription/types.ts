@@ -110,6 +110,7 @@ export interface BillingPortalSession {
 export interface Invoice {
   id: string;
   subscription_id: string;
+  invoice_number?: string;
   amount: number;
   currency: string;
   status: 'draft' | 'open' | 'paid' | 'void' | 'uncollectible';
@@ -117,6 +118,7 @@ export interface Invoice {
   pdf_url: string;
   period_start: string;
   period_end: string;
+  paid_at?: string | null;
   created_at: string;
 }
 

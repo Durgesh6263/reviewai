@@ -1,6 +1,7 @@
 import { registerSchema } from '../validators';
 import { AuthService } from '../service';
 import { SubscriptionController } from '../../subscription/controller';
+import { SubscriptionService } from '../../subscription/service';
 import { PrivacyController } from '../../privacy/controller';
 import { handleCreateRazorpayOrder, handleVerifyRazorpayPayment } from '../../payment/standard-checkout';
 import { supabaseAdmin } from '../../../config/supabase';
@@ -577,6 +578,72 @@ describe('Legal Acceptance Validation, Persistence & Privacy Disclosures', () =>
           code: 'ENDPOINT_DISABLED',
         });
       }
+    });
+
+    it('initializes SubscriptionService safely without STRIPE_SECRET_KEY and preserves Razorpay/DB invoices when FEATURE_STRIPE_BILLING is false', async () => {
+      process.env.FEATURE_STRIPE_BILLING = 'false';
+      const mockRazorpayInvoice = {
+        id: 'inv-uuid-1',
+        subscription_id: 'sub-1',
+        business_id: 'biz-1',
+        stripe_invoice_id: 'pay_rzp_123',
+        invoice_number: 'INV-RZP-123456',
+        status: 'paid',
+        amount_cents: 149900,
+        amount_paid_cents: 149900,
+        currency: 'INR',
+        period_start: '2026-12-01T00:00:00.000Z',
+        period_end: '2027-01-01T00:00:00.000Z',
+        paid_at: '2026-12-01T00:00:00.000Z',
+        invoice_pdf_url: null,
+        hosted_invoice_url: null,
+        created_at: '2026-12-01T00:00:00.000Z',
+      };
+
+      const mockSupabase: any = {
+        from: jest.fn((table: string) => {
+          if (table === 'invoices') {
+            return {
+              select: jest.fn().mockReturnThis(),
+              eq: jest.fn().mockReturnThis(),
+              order: jest.fn().mockReturnThis(),
+              limit: jest.fn().mockResolvedValue({ data: [mockRazorpayInvoice], error: null }),
+            };
+          }
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { id: 'sub-1', business_id: 'biz-1', stripe_customer_id: 'cus_123' },
+              error: null,
+            }),
+          };
+        }),
+      };
+
+      const svc = new SubscriptionService(mockSupabase, undefined);
+      expect(svc).toBeInstanceOf(SubscriptionService);
+
+      // Even if a stale key is passed while FEATURE_STRIPE_BILLING=false, Stripe remains disabled
+      // AND DB/Razorpay invoices remain accessible via getInvoices()
+      const svcWithStaleKey = new SubscriptionService(mockSupabase, 'sk_test_stale_unused');
+      const invoices = await svcWithStaleKey.getInvoices('sub-1');
+      expect(invoices).toHaveLength(1);
+      expect(invoices[0]).toMatchObject({
+        id: 'inv-uuid-1',
+        subscription_id: 'sub-1',
+        invoice_number: 'INV-RZP-123456',
+        amount: 149900,
+        currency: 'INR',
+        status: 'paid',
+      });
+
+      await expect(
+        svcWithStaleKey.createBillingPortalSession('biz-1')
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'ENDPOINT_DISABLED',
+      });
     });
   });
 });
