@@ -5,7 +5,6 @@
 
 import 'dotenv/config';
 import express, { Application, Request, Response, NextFunction } from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import compression from 'compression';
@@ -59,6 +58,7 @@ import { CustomerController } from './modules/customer/controller';
 import { CustomerService } from './modules/customer/service';
 
 import { env } from './config/env';
+import { createCorsMiddleware } from './config/cors';
 
 const app: Application = express();
 // Enable reverse proxy support for accurate IP detection (X-Forwarded-For)
@@ -119,17 +119,11 @@ app.use(helmet({
 // Initialize Sentry (must be before other middleware for request tracing)
 initSentry();
 
-// CORS configuration (supports single URL or comma-separated ALLOWED_ORIGINS)
-const corsOrigins = env.ALLOWED_ORIGINS
-  ? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
-  : [env.FRONTEND_URL];
-
-app.use(cors({
-  origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-ID'],
-  maxAge: 86400,
+// CORS configuration (strict exact-origin allowlist; rejects wildcards/null/subdomains in production)
+app.use(createCorsMiddleware({
+  nodeEnv: env.NODE_ENV,
+  allowedOriginsEnv: env.ALLOWED_ORIGINS,
+  frontendUrl: env.FRONTEND_URL,
 }));
 
 // Compression
