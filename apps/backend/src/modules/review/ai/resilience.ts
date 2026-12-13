@@ -37,6 +37,8 @@ export function sanitizeSecretText(text: string, apiKey?: string): string {
     clean = clean.split(apiKey).join('[REDACTED]');
   }
   clean = clean.replace(/\b(AIza[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]');
+  clean = clean.replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
+  clean = clean.replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');
   return clean;
 }
 

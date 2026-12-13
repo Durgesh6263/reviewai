@@ -247,18 +247,9 @@ export class QRController {
         }
       }
 
-      // Fallback: Handle onboarding QR test preview (e.g. test-qr-code or test-*)
+      // Fallback: Synthetic demo preview without querying real customer businesses or redirecting to live Google listings
       if (!business && (slug === 'test-qr-code' || slug.startsWith('test-'))) {
-        const { data: latestBusiness } = await this.qrService['supabase']
-          .from('businesses')
-          .select('id, name, slug, logo_url, description, address, phone, website_url, google_review_url, settings, status')
-          .eq('status', 'active')
-          .is('deleted_at', null)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        business = latestBusiness || {
+        business = {
           id: 'test-business',
           name: 'The Fitness World',
           slug: 'test-qr-code',
@@ -267,10 +258,11 @@ export class QRController {
           address: { formatted: '123 Fitness Ave, New York, US' },
           phone: '+1 555-0199',
           website_url: 'https://fitnessworld.example.com',
-          google_review_url: 'https://g.page/r/CYPgDr_K-_-CEBI/review',
+          google_review_url: '',
           settings: {
             primary_color: '#2563EB',
             welcome_message: 'Welcome! How was your experience with us today?',
+            demo_mode: true,
           },
         };
       }

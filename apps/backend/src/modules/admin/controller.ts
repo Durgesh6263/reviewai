@@ -3,7 +3,8 @@ import { AdminService } from './service';
 import { AuthenticatedRequest } from '../auth/middleware';
 import { validate } from '../../shared/utils/validation';
 import { z } from 'zod';
-import { AuthorizationError } from '../../shared/exceptions';
+import { AppError, AuthenticationError, AuthorizationError, RateLimitError, ValidationError } from '../../shared/exceptions';
+import { geminiDiagnosticService, GeminiDiagnosticService } from './gemini-diagnostic';
 import {
   AdminFeedbackListQuerySchema,
   AdminFeedbackUpdateSchema,
@@ -11,7 +12,10 @@ import {
 import { planConfigService } from './plan-config-service';
 
 export class AdminController {
-  constructor(private adminService: AdminService) {}
+  constructor(
+    private adminService: AdminService,
+    private geminiDiagnostic: GeminiDiagnosticService = geminiDiagnosticService
+  ) {}
 
   // Upgrade Requests
   async getUpgradeRequests(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -215,6 +219,31 @@ export class AdminController {
       const health = await this.adminService.getSystemHealth();
       res.json({ success: true, data: health });
     } catch (error) {
+      next(error);
+    }
+  }
+
+  async testGeminiDiagnostic(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        throw new AuthenticationError('Authentication required');
+      }
+      if (req.user.role !== 'admin') {
+        throw new AuthorizationError('Super Admin privileges required');
+      }
+      if (
+        (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) ||
+        (req.query && typeof req.query === 'object' && Object.keys(req.query).length > 0)
+      ) {
+        throw new ValidationError('Diagnostic endpoint does not accept custom prompts, models, URLs, or parameters.');
+      }
+
+      const result = await this.geminiDiagnostic.runDiagnostic(req.user.sub);
+      res.json({ success: true, data: result });
+    } catch (error) {
+      if (error instanceof RateLimitError) {
+        res.set('Retry-After', String(error.retryAfter));
+      }
       next(error);
     }
   }

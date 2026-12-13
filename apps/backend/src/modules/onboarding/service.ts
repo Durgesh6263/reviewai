@@ -416,7 +416,7 @@ export class OnboardingService {
     const sessionId = crypto.randomUUID();
     const session = {
       status: 'pending',
-      redirect_url: 'https://g.page/r/CYPgDr_K-_-CEBI/review',
+      redirect_url: undefined,
       created_at: Date.now(),
     };
     this.testScanSessions.set(sessionId, session);
@@ -441,7 +441,7 @@ export class OnboardingService {
   async getTestScanSession(sessionId: string): Promise<{ status: string; redirect_url?: string }> {
     const session = this.testScanSessions.get(sessionId);
     if (!session) {
-      return { status: 'scanned', redirect_url: 'https://g.page/r/CYPgDr_K-_-CEBI/review' };
+      return { status: 'scanned', redirect_url: undefined };
     }
     return session;
   }

@@ -70,6 +70,11 @@ router.patch('/upgrade-requests/:id/status', validate(z.object({ params: z.objec
 
 // System health & monitoring
 router.get('/system/health', validate(z.object({})), adminController.getSystemHealth.bind(adminController));
+router.post(
+  '/system/test-gemini',
+  validate(z.object({ body: z.object({}).strict().optional(), query: z.object({}).strict().optional() })),
+  adminController.testGeminiDiagnostic.bind(adminController)
+);
 router.get('/system/stats', validate(z.object({})), adminController.getSystemStats.bind(adminController));
 router.get('/system/jobs', validate(z.object({})), adminController.getBackgroundJobs.bind(adminController));
 

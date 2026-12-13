@@ -216,24 +216,16 @@ export class BusinessController {
       }
 
       if (!business && (slug === 'test-qr-code' || slug.startsWith('test-'))) {
-        const { data: latestBusiness } = await this.businessService['supabase']
-          .from('businesses')
-          .select('*')
-          .eq('status', 'active')
-          .is('deleted_at', null)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .single();
-
-        business = latestBusiness || {
+        business = {
           id: 'test-business',
           name: 'The Fitness World',
           slug: 'test-qr-code',
-          google_review_url: 'https://g.page/r/CYPgDr_K-_-CEBI/review',
+          google_review_url: '',
           logo_url: null,
           settings: {
             primary_color: '#2563EB',
             welcome_message: 'Welcome! How was your workout with us today?',
+            demo_mode: true,
           },
         };
       }

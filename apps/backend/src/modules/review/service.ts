@@ -383,10 +383,17 @@ export class ReviewService {
    */
   async getRecentReviewsForBusiness(businessId: string, limit = 20): Promise<string[]> {
     const list: string[] = [];
-    if (!businessId || businessId === 'guest-business') {
+    if (!businessId || businessId === 'guest-business' || businessId === 'test-business') {
       for (const rev of this.fallbackReviews.values()) {
-        if (rev.final_text) list.push(rev.final_text);
-        else if (rev.generated_text) list.push(rev.generated_text);
+        if (
+          rev.business_id === 'guest-business' ||
+          rev.business_id === 'test-business' ||
+          rev.session_id === 'guest-session' ||
+          rev.session_id?.startsWith('guest-')
+        ) {
+          if (rev.final_text) list.push(rev.final_text);
+          else if (rev.generated_text) list.push(rev.generated_text);
+        }
       }
       return Array.from(new Set(list));
     }
@@ -697,11 +704,11 @@ export class ReviewService {
     }
 
     let businessName = 'The Fitness World';
-    let googleReviewUrl = 'https://g.page/r/test-fitness-world/review';
+    let googleReviewUrl = '';
     let settings: any = {};
 
     try {
-      if (session.business_id && session.business_id !== 'guest-business') {
+      if (session.business_id && session.business_id !== 'guest-business' && session.business_id !== 'test-business') {
         const { data: business } = await this.supabase
           .from('businesses')
           .select('id, name, slug, google_review_url, settings')
@@ -928,6 +935,45 @@ export class ReviewService {
   }
 
   /**
+   * Resolves business metadata for review prompts without ever querying or leaking
+   * real customer businesses for guest or synthetic demo sessions.
+   */
+  private async resolveBusinessContext(businessId?: string): Promise<{
+    businessName: string;
+    businessCategory: string;
+    reviewTone: 'professional' | 'casual' | 'enthusiastic' | 'detailed';
+  }> {
+    const validTones = ['professional', 'casual', 'enthusiastic', 'detailed'] as const;
+    let businessName = 'The Fitness World';
+    let businessCategory = 'gym-fitness';
+    let reviewTone: 'professional' | 'casual' | 'enthusiastic' | 'detailed' = 'enthusiastic';
+
+    if (!businessId || businessId === 'guest-business' || businessId === 'test-business') {
+      return { businessName, businessCategory, reviewTone };
+    }
+
+    try {
+      const { data: business } = await this.supabase
+        .from('businesses')
+        .select('name, category, settings')
+        .eq('id', businessId)
+        .maybeSingle();
+
+      if (business) {
+        businessName = business.name || businessName;
+        businessCategory = business.category || business.settings?.category || businessCategory;
+        if (business.settings?.review_tone && validTones.includes(business.settings.review_tone)) {
+          reviewTone = business.settings.review_tone;
+        }
+      }
+    } catch {
+      // Keep default context
+    }
+
+    return { businessName, businessCategory, reviewTone };
+  }
+
+  /**
    * Generate AI review
    */
   async generateReview(data: GenerateReviewRequest): Promise<GeneratedReview> {
@@ -1008,47 +1054,7 @@ export class ReviewService {
       const language = data.language || session.language || 'en';
       const rating = data.rating || session.rating || 5;
 
-      // Get business name and category for context
-      let businessName = 'The Fitness World';
-      let businessCategory = 'gym-fitness';
-      const validTones = ['professional', 'casual', 'enthusiastic', 'detailed'] as const;
-      let reviewTone: 'professional' | 'casual' | 'enthusiastic' | 'detailed' = 'enthusiastic';
-
-      try {
-        if (session.business_id && session.business_id !== 'guest-business') {
-          const { data: business } = await this.supabase
-            .from('businesses')
-            .select('name, category, settings')
-            .eq('id', session.business_id)
-            .maybeSingle();
-
-          if (business) {
-            businessName = business.name || businessName;
-            businessCategory = business.category || business.settings?.category || businessCategory;
-            if (business.settings?.review_tone && validTones.includes(business.settings.review_tone)) {
-              reviewTone = business.settings.review_tone;
-            }
-          }
-        } else {
-          const { data: latestBiz } = await this.supabase
-            .from('businesses')
-            .select('name, category, settings')
-            .eq('status', 'active')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (latestBiz) {
-            businessName = latestBiz.name || businessName;
-            businessCategory = latestBiz.category || latestBiz.settings?.category || businessCategory;
-            if (latestBiz.settings?.review_tone && validTones.includes(latestBiz.settings.review_tone)) {
-              reviewTone = latestBiz.settings.review_tone;
-            }
-          }
-        }
-      } catch {
-        // Keep default context
-      }
+      const { businessName, businessCategory, reviewTone } = await this.resolveBusinessContext(session.business_id);
 
       const catObj = getCategoryById(businessCategory);
       const businessCategoryName = catObj?.name || businessCategory;
@@ -1333,44 +1339,7 @@ export class ReviewService {
         throw new AppError('Maximum review regenerations reached for this session (5 max).', 429, 'MAX_REGENERATIONS_EXCEEDED');
       }
 
-      // Get business name and settings for context
-      let businessName = 'The Fitness World';
-      let businessCategory = 'gym-fitness';
-      const validTones = ['professional', 'casual', 'enthusiastic', 'detailed'] as const;
-      let reviewTone: 'professional' | 'casual' | 'enthusiastic' | 'detailed' = 'enthusiastic';
-
-      try {
-        if (session.business_id && session.business_id !== 'guest-business') {
-          const { data: business } = await this.supabase
-            .from('businesses')
-            .select('name, category, settings')
-            .eq('id', session.business_id)
-            .maybeSingle();
-
-          if (business) {
-            businessName = business.name || businessName;
-            businessCategory = business.category || business.settings?.category || businessCategory;
-            if (business.settings?.review_tone && validTones.includes(business.settings.review_tone)) {
-              reviewTone = business.settings.review_tone;
-            }
-          }
-        } else {
-          const { data: latestBiz } = await this.supabase
-            .from('businesses')
-            .select('name, category, settings')
-            .eq('status', 'active')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          if (latestBiz?.name) {
-            businessName = latestBiz.name;
-            businessCategory = latestBiz.category || latestBiz.settings?.category || businessCategory;
-            if (latestBiz.settings?.review_tone && validTones.includes(latestBiz.settings.review_tone)) {
-              reviewTone = latestBiz.settings.review_tone;
-            }
-          }
-        }
-      } catch {}
+      const { businessName, businessCategory, reviewTone } = await this.resolveBusinessContext(session.business_id);
 
       const catObj = getCategoryById(businessCategory);
       const businessCategoryName = catObj?.name || businessCategory;
@@ -1539,7 +1508,23 @@ export class ReviewService {
     const session = await this.getSession(sessionId);
     await this.validateSessionEntitlement(session);
 
-    // Resolve target redirect URL
+    const isSyntheticDemoSession =
+      !session.business_id ||
+      session.business_id === 'guest-business' ||
+      session.business_id === 'test-business' ||
+      !session.id ||
+      session.id === 'guest-session' ||
+      session.id.startsWith('guest-');
+
+    if (isSyntheticDemoSession) {
+      throw new AppError(
+        'External Google review submission is disabled for synthetic demo or guest sessions.',
+        403,
+        'DEMO_EXTERNAL_SUBMISSION_DISABLED'
+      );
+    }
+
+    // Resolve target redirect URL without leaking another customer's URL
     let redirectUrl = 'https://search.google.com/local/writereview';
     try {
       if (session.qr_code_id && session.qr_code_id !== 'test-qr-code') {
@@ -1554,7 +1539,7 @@ export class ReviewService {
         }
       }
 
-      if (redirectUrl === 'https://search.google.com/local/writereview' && session.business_id && session.business_id !== 'guest-business') {
+      if (redirectUrl === 'https://search.google.com/local/writereview' && session.business_id) {
         const { data: business } = await this.supabase
           .from('businesses')
           .select('google_review_url')
@@ -1563,20 +1548,6 @@ export class ReviewService {
 
         if (business?.google_review_url) {
           redirectUrl = business.google_review_url;
-        }
-      }
-
-      if (redirectUrl === 'https://search.google.com/local/writereview') {
-        const { data: latestBiz } = await this.supabase
-          .from('businesses')
-          .select('google_review_url')
-          .eq('status', 'active')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (latestBiz?.google_review_url) {
-          redirectUrl = latestBiz.google_review_url;
         }
       }
     } catch {

@@ -36,6 +36,7 @@ const envSchema = z.object({
   DEFAULT_AI_PROVIDER: z.enum(['openai', 'gemini']).default('gemini'),
   GEMINI_FREE_RPM_LIMIT: z.coerce.number().int().min(1).optional(),
   GEMINI_FREE_RPD_LIMIT: z.coerce.number().int().min(1).optional(),
+  ENABLE_GEMINI_DIAGNOSTIC: z.string().default('false'),
 
   // Billing (Razorpay active; legacy Stripe disabled by default)
   FEATURE_STRIPE_BILLING: z.string().default('false'),
