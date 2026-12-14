@@ -30,7 +30,7 @@ import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api-client';
 import { toast } from 'react-hot-toast';
 import { formatDate, formatNumber } from '@/lib/utils';
-import { getCategoryById, getDefaultTagsForCategory } from '@/lib/categories';
+import { getCategoryById, getDefaultTagsForCategory, resolveBusinessCategory } from '@/lib/categories';
 
 interface Business {
   id: string;
@@ -211,7 +211,7 @@ export default function BusinessDetailPage() {
                 {business.status === 'active' ? 'Active' : business.status}
               </span>
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 border border-primary-200 dark:border-primary-800">
-                {getCategoryById(business.category || business.settings?.category)?.name || 'General Business'}
+                {resolveBusinessCategory(business.category, business.settings?.category)?.name || 'General Business'}
               </span>
             </div>
             <p className="text-sm text-secondary-500 dark:text-secondary-400">

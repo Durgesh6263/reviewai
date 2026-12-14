@@ -23,14 +23,17 @@ import { AppError, NotFoundError, ValidationError, ConflictError } from '../../s
 import { logger } from '../../shared/logger';
 import { AIProviderFactory } from './ai/factory';
 import { sanitizeSecretText } from './ai/resilience';
-import { getCategoryById } from '../business/categories';
+import { getCategoryById, resolveBusinessCategory } from '../business/categories';
+import { buildLocalizedFallbackReview } from './ai/fallback-templates';
 import { entitlementService, normalizeBlockReason } from '../subscription/entitlement';
 
 export class ReviewService {
   private fallbackSessions = new Map<string, ReviewSession>();
   private fallbackReviews = new Map<string, GeneratedReview>();
   private inFlightGenerations = new Map<string, Promise<GeneratedReview>>();
+  private inFlightRegenerations = new Map<string, Promise<GeneratedReview>>();
   private businessLocks = new Map<string, Promise<any>>();
+  private sessionLocks = new Map<string, Promise<any>>();
 
   constructor(
     private supabase: SupabaseClient,
@@ -121,24 +124,36 @@ export class ReviewService {
     };
   }
 
-  private async executeWithBusinessLock<T>(businessId: string, fn: () => Promise<T>): Promise<T> {
-    const key = businessId || 'default';
-    const prevLock = this.businessLocks.get(key) || Promise.resolve();
+  private async executeWithKeyLock<T>(
+    lockMap: Map<string, Promise<any>>,
+    lockKey: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const key = lockKey || 'default';
+    const prevLock = lockMap.get(key) || Promise.resolve();
     let releaseLock: () => void;
     const currentLock = new Promise<void>((resolve) => {
       releaseLock = resolve;
     });
-    this.businessLocks.set(key, currentLock);
+    lockMap.set(key, currentLock);
 
     try {
       await prevLock;
       return await fn();
     } finally {
       releaseLock!();
-      if (this.businessLocks.get(key) === currentLock) {
-        this.businessLocks.delete(key);
+      if (lockMap.get(key) === currentLock) {
+        lockMap.delete(key);
       }
     }
+  }
+
+  private async executeWithBusinessLock<T>(businessId: string, fn: () => Promise<T>): Promise<T> {
+    return this.executeWithKeyLock(this.businessLocks, businessId, fn);
+  }
+
+  private async executeWithSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    return this.executeWithKeyLock(this.sessionLocks, sessionId, fn);
   }
 
   async findGeneratedReview(sessionId: string): Promise<GeneratedReview | null> {
@@ -427,7 +442,7 @@ export class ReviewService {
   }
 
   /**
-   * Generates natural, authentic contextual review text across languages
+   * Generates natural, authentic contextual review text across supported languages
    */
   generateFallbackReviewText(
     businessName: string,
@@ -438,213 +453,15 @@ export class ReviewService {
     customerNotes?: string,
     businessCategory?: string
   ): string {
-    const lang = (language || 'en').toLowerCase();
-    const name = businessName || 'this place';
-    const notes = customerNotes?.trim();
-    const cleanTags = tags?.filter(Boolean) || [];
-    const catSlug = (businessCategory || 'other').toLowerCase();
-
-    // Prioritize and preserve genuine customer notes if provided
-    if (notes) {
-      const tagSuffix = cleanTags.length > 0 ? ` Highlights: ${cleanTags.join(', ')}.` : '';
-      if (rating >= 4) {
-        if (lang === 'hi') {
-          return `${notes}। ${name} में मेरा अनुभव बहुत ही संतोषजनक रहा। सेवा और स्टाफ दोनों बहुत अच्छे हैं।`;
-        }
-        if (lang === 'hinglish') {
-          return `${notes}. ${name} me visit kaafi badhiya raha. Staff attentive hai aur overall experience kaafi accha laga.`;
-        }
-        return `${notes}. Visiting ${name} was genuinely a positive experience. The staff was attentive and courteous.${tagSuffix}`;
-      } else if (rating === 3) {
-        if (lang === 'hi') {
-          return `${notes}। ${name} में अनुभव सामान्य रहा। सेवा ठीक थी लेकिन सुधार की गुंजाइश है।`;
-        }
-        if (lang === 'hinglish') {
-          return `${notes}. ${name} par experience average raha. Service theek thi but thoda improvement chahiye.`;
-        }
-        return `${notes}. My visit to ${name} was decent overall. Helpful staff though there are minor areas for improvement.`;
-      } else {
-        if (lang === 'hi') {
-          return `${notes}। दुर्भाग्यवश ${name} में मेरा अनुभव उम्मीद के अनुसार नहीं रहा। सेवा में सुधार की आवश्यकता है।`;
-        }
-        if (lang === 'hinglish') {
-          return `${notes}. Unfortunately ${name} par mera experience disappointing raha.`;
-        }
-        return `${notes}. Unfortunately, my experience at ${name} did not meet expectations.`;
-      }
-    }
-
-    // Category-specific high-rating templates with tag mentions
-    if (cleanTags.length > 0 && rating >= 4) {
-      const tagsString = cleanTags.join(' and ').toLowerCase();
-      if (lang === 'hi') {
-        return `${name} में बहुत अच्छा अनुभव रहा। विशेषकर ${cleanTags.join(', ')} काफी प्रभावशाली रहा और स्टाफ का व्यवहार विनम्र था।`;
-      }
-      if (lang === 'hinglish') {
-        return `${name} visit karke accha laga. Especially ${cleanTags.join(', ')} kaafi badhiya laga aur team bhi supportive thi.`;
-      }
-
-      const openings = [
-        `Appreciated the visit to ${name}.`,
-        `Enjoyed my time at ${name}.`,
-        `Solid experience visiting ${name}.`,
-        `Very pleased with the visit to ${name}.`,
-        `A thoroughly positive experience at ${name}.`,
-        `Glad I chose to visit ${name}.`,
-        `Found ${name} to be consistently well-managed.`,
-        `Had a seamless interaction at ${name}.`,
-        `Impressive standard of service at ${name}.`,
-        `Visiting ${name} was genuinely worthwhile.`,
-      ];
-
-      const middles = [
-        `The ${tagsString} stood out positively`,
-        `Particularly pleased with the ${tagsString}`,
-        `The ${tagsString} made a strong impression`,
-        `Noticed great attention given to ${tagsString}`,
-        `Special appreciation for the ${tagsString}`,
-        `The quality of ${tagsString} was evident throughout`,
-        `Everything regarding ${tagsString} was handled smoothly`,
-        `The focus on ${tagsString} was clearly visible`,
-        `The standard of ${tagsString} exceeded expectations`,
-        `Appreciated how well ${tagsString} was maintained`,
-      ];
-
-      const closings = [
-        `and the staff maintained a welcoming standard throughout.`,
-        `backed by courteous and prompt attention from the team.`,
-        `and the overall service was attentive and consistent.`,
-        `leaving a dependable and favorable impression.`,
-        `with polite communication at every interaction.`,
-        `and the overall atmosphere was professional and comfortable.`,
-        `with the staff always ready to assist patiently.`,
-        `making the entire visit smooth and satisfactory.`,
-        `and the environment was kept clean and orderly.`,
-        `reflecting great professionalism and care.`,
-      ];
-
-      const oIdx = variation % openings.length;
-      const mIdx = (variation * 3 + 1) % middles.length;
-      const cIdx = (variation * 7 + 3) % closings.length;
-      return `${openings[oIdx]} ${middles[mIdx]}, ${closings[cIdx]}`;
-    }
-
-    // High rating category-specific variations (avoiding clichés like "Great experience at..." / "Highly recommended")
-    if (rating >= 4) {
-      if (catSlug.includes('gym') || catSlug.includes('fitness')) {
-        const gymOptions = [
-          `The workout floor at ${name} is well-maintained and the training atmosphere keeps you focused. Staff is supportive and equipment is kept in good order.`,
-          `Very clean setup and motivating environment at ${name}. Good availability of machines and helpful trainers on the floor.`,
-          `Training at ${name} has been productive. The workout environment is hygienic and staff members are consistently polite.`
-        ];
-        return gymOptions[variation % gymOptions.length];
-      }
-
-      if (catSlug.includes('cafe') || catSlug.includes('coffee')) {
-        const cafeOptions = [
-          `Loved the cozy ambience and aromatic brews at ${name}. A calm spot to unwind with great beverage quality and friendly service.`,
-          `Pleasant seating arrangements and prompt service at ${name}. Coffee tasted fresh and the atmosphere was comfortable.`,
-          `Relaxing setting with good music and tasty options at ${name}. The staff was courteous and kept everything clean.`
-        ];
-        return cafeOptions[variation % cafeOptions.length];
-      }
-
-      if (catSlug.includes('restaurant')) {
-        const restOptions = [
-          `The meal was freshly prepared and full of flavor at ${name}. Table service was prompt and the dining area was well kept.`,
-          `Appreciated the courteous hospitality and flavorful dishes at ${name}. Timely service made the meal thoroughly enjoyable.`,
-          `Pleasantly surprised by the food quality and pleasant dining vibe at ${name}. Staff accommodated our table attentively.`
-        ];
-        return restOptions[variation % restOptions.length];
-      }
-
-      if (catSlug.includes('hospital') || catSlug.includes('healthcare')) {
-        const hospOptions = [
-          `The premises at ${name} are clean and orderly. Front desk and nursing staff were respectful and guided us smoothly.`,
-          `Found the reception and support staff at ${name} very cooperative and polite. Waiting areas were hygienic and well managed.`,
-          `Smooth coordination and courteous assistance at ${name}. Staff handled inquiries patiently and kept the premises tidy.`
-        ];
-        return hospOptions[variation % hospOptions.length];
-      }
-
-      if (catSlug.includes('dental')) {
-        const dentalOptions = [
-          `Clean and well-organized clinic at ${name}. The dental staff was polite, reassuring, and explained each step clearly.`,
-          `Appreciated the calm environment and hygienic standards at ${name}. The team handled the visit with care and courtesy.`,
-          `Gentle approach and organized appointments at ${name}. Staff members are friendly and prioritize patient comfort.`
-        ];
-        return dentalOptions[variation % dentalOptions.length];
-      }
-
-      if (catSlug.includes('salon') || catSlug.includes('beauty')) {
-        const salonOptions = [
-          `Clean stations and professional styling at ${name}. The staff listened attentively to preferences and delivered great results.`,
-          `Very hygienic tools and relaxing ambiance at ${name}. The team was courteous and took time to ensure thorough service.`,
-          `Pleasant visit to ${name}. Welcoming stylists, attentive consultation, and a neat, comfortable setup.`
-        ];
-        return salonOptions[variation % salonOptions.length];
-      }
-
-      if (catSlug.includes('hotel') || catSlug.includes('hospitality')) {
-        const hotelOptions = [
-          `The rooms were clean and comfortable at ${name}. Reception staff ensured a smooth check-in and attentive hospitality throughout.`,
-          `Quiet and well-maintained property at ${name}. Friendly front desk team and prompt housekeeping support.`,
-          `Comfortable stay with polite assistance across departments at ${name}. Premises were kept fresh and orderly.`
-        ];
-        return hotelOptions[variation % hotelOptions.length];
-      }
-
-      if (catSlug.includes('auto')) {
-        const autoOptions = [
-          `Prompt vehicle inspection and clear updates from the team at ${name}. The work was finished on schedule with polite service.`,
-          `Appreciated the professional handling and transparent communication at ${name}. Courteous staff and orderly workshop.`,
-          `Smooth servicing experience at ${name}. The mechanics were knowledgeable and the car was returned clean and on time.`
-        ];
-        return autoOptions[variation % autoOptions.length];
-      }
-
-      if (catSlug.includes('education') || catSlug.includes('coaching')) {
-        const eduOptions = [
-          `Encouraging learning environment and knowledgeable faculty at ${name}. Concepts are addressed clearly and staff is supportive.`,
-          `Structured sessions and attentive instructors at ${name}. The study atmosphere is disciplined and motivating.`,
-          `Good academic guidance and approachable staff at ${name}. Very organized administration and helpful mentors.`
-        ];
-        return eduOptions[variation % eduOptions.length];
-      }
-
-      if (catSlug.includes('retail')) {
-        const retailOptions = [
-          `Well-arranged aisles and diverse selection at ${name}. Cashier and floor staff were quick to help find items.`,
-          `Clean store layout and smooth checkout at ${name}. Courteous staff on the floor when assistance was needed.`,
-          `Organized shelves and pleasant shopping atmosphere at ${name}. Prompt service at the billing counter.`
-        ];
-        return retailOptions[variation % retailOptions.length];
-      }
-
-      // Default high rating
-      const genericOptions = [
-        `Pleasant visit to ${name}. The staff was professional and welcoming, ensuring everything was handled seamlessly.`,
-        `Attentive team and tidy environment at ${name}. Service was delivered promptly without any complications.`,
-        `Smooth interaction with the team at ${name}. Polite communication and quality attention to detail throughout.`
-      ];
-      return genericOptions[variation % genericOptions.length];
-    } else if (rating === 3) {
-      if (lang === 'hi') {
-        return `${name} का अनुभव सामान्य रहा। सेवा ठीक थी और स्टाफ मददगार था, लेकिन कुछ चीजों में सुधार किया जा सकता है।`;
-      }
-      if (lang === 'hinglish') {
-        return `${name} par experience average raha. Service theek thi but peak hours me thoda wait karna pada. Decent place overall.`;
-      }
-      return `My visit to ${name} was decent overall. The staff was polite and the atmosphere was fine, though there are a few minor areas for improvement. A solid 3-star experience.`;
-    } else {
-      if (lang === 'hi') {
-        return `दुर्भाग्यवश ${name} में मेरा अनुभव उम्मीद के अनुसार नहीं रहा। सेवा में सुधार की आवश्यकता है।`;
-      }
-      if (lang === 'hinglish') {
-        return `Unfortunately ${name} par mera experience thoda disappointing raha. Service aur response time improve hona chahiye.`;
-      }
-      return `Unfortunately, my experience at ${name} did not meet expectations. The service was slower than expected and there is definite room for improvement in customer care.`;
-    }
+    return buildLocalizedFallbackReview({
+      businessName,
+      rating,
+      language,
+      variation,
+      tags,
+      customerNotes,
+      businessCategory,
+    });
   }
 
   /**
@@ -961,7 +778,7 @@ export class ReviewService {
 
       if (business) {
         businessName = business.name || businessName;
-        businessCategory = business.category || business.settings?.category || businessCategory;
+        businessCategory = resolveBusinessCategory(business.category, business.settings?.category).id;
         if (business.settings?.review_tone && validTones.includes(business.settings.review_tone)) {
           reviewTone = business.settings.review_tone;
         }
@@ -977,64 +794,86 @@ export class ReviewService {
    * Generate AI review
    */
   async generateReview(data: GenerateReviewRequest): Promise<GeneratedReview> {
-    const session = await this.getSession(data.session_id);
-
-    if (session.status === 'abandoned') {
-      throw new ValidationError('Cannot generate review for an abandoned session');
-    }
-    if (session.status === 'redirected') {
-      throw new ValidationError('Cannot generate review for an already completed session');
-    }
-    if (!isValidStatusTransition(session.status, 'review_generated')) {
-      throw new ValidationError(`Cannot generate review for session in status: ${session.status}`);
+    const rawSessionId = data.session_id || 'guest-session';
+    const inFlightKey = `${rawSessionId}_${data.rating || ''}_${data.language || ''}_${data.variation || 0}`;
+    const existingInFlight = this.inFlightGenerations.get(inFlightKey);
+    if (existingInFlight) {
+      return existingInFlight;
     }
 
-    // Always preserve customer input (tags, customer_text) before generation attempt
-    session.metadata = {
-      ...(session.metadata || {}),
-      ...(data.tags && data.tags.length > 0 ? { tags: data.tags } : {}),
-      ...(data.customer_text ? { customer_text: data.customer_text } : {}),
-    };
-    this.fallbackSessions.set(session.id, session);
+    const generationPromise = this.executeWithSessionLock(rawSessionId, async () => {
+      const session = await this.getSession(data.session_id);
 
-    // In-flight deduplication: if identical generation is already running for this session, wait for it
-    const inFlightKey = `${data.session_id}_${data.rating || session.rating}_${data.language || session.language}_${data.variation || 0}`;
-    if (this.inFlightGenerations.has(inFlightKey)) {
-      return this.inFlightGenerations.get(inFlightKey)!;
-    }
-
-    // Idempotency: If review already generated for this session and this is NOT a variation request, return existing
-    if ((data.variation === undefined || data.variation === 0) && session.status === 'review_generated') {
-      const existing = this.fallbackReviews.get(data.session_id) || await this.findGeneratedReview(data.session_id);
-      if (existing && existing.rating === (data.rating || session.rating) && existing.language === (data.language || session.language)) {
-        return existing;
+      if (session.status === 'abandoned') {
+        throw new ValidationError('Cannot generate review for an abandoned session');
       }
-    }
+      if (session.status === 'redirected') {
+        throw new ValidationError('Cannot generate review for an already completed session');
+      }
+      if (!isValidStatusTransition(session.status, 'review_generated')) {
+        throw new ValidationError(`Cannot generate review for session in status: ${session.status}`);
+      }
 
-    const targetBusinessId = (session.business_id && session.business_id !== 'guest-business' && session.business_id !== 'test-business')
-      ? session.business_id
-      : (data.business_id && data.business_id !== 'guest-business' && data.business_id !== 'test-business' ? data.business_id : null);
+      // Always preserve customer input (tags, customer_text) before generation attempt
+      session.metadata = {
+        ...(session.metadata || {}),
+        ...(data.tags && data.tags.length > 0 ? { tags: data.tags } : {}),
+        ...(data.customer_text ? { customer_text: data.customer_text } : {}),
+      };
+      this.fallbackSessions.set(session.id, session);
 
-    const generationPromise = this.executeWithBusinessLock(targetBusinessId || session.business_id, async () => {
-      let quotaConsumed = false;
-      // Enforce subscription usage limit inside the business lock to prevent concurrent bypass
-      if (targetBusinessId) {
-        session.business_id = targetBusinessId;
-        await this.checkReviewGenerationLimit(targetBusinessId);
+      const requestedLanguage = data.language || session.language || 'en';
+      const requestedRating = data.rating || session.rating || 5;
 
-        const consumeRes = await entitlementService.consumeServiceQuota(targetBusinessId, 'ai_generation', 1);
-        if (!consumeRes.allowed || !consumeRes.success) {
-          const reason = normalizeBlockReason(consumeRes.reason || 'AI_QUOTA_EXHAUSTED');
+      const targetBusinessId = (session.business_id && session.business_id !== 'guest-business' && session.business_id !== 'test-business')
+        ? session.business_id
+        : (data.business_id && data.business_id !== 'guest-business' && data.business_id !== 'test-business' ? data.business_id : null);
+
+      return this.executeWithBusinessLock(targetBusinessId || session.business_id, async () => {
+        // Check persisted or cached review inside locks to prevent restart bypass or race conditions
+        const existingReview =
+          this.fallbackReviews.get(session.id) ||
+          (data.session_id ? this.fallbackReviews.get(data.session_id) : undefined) ||
+          await this.findGeneratedReview(session.id);
+
+        // Idempotency: If review already generated for same rating/language and not a variation request, return existing
+        if (
+          (data.variation === undefined || data.variation === 0) &&
+          existingReview &&
+          existingReview.rating === requestedRating &&
+          existingReview.language === requestedLanguage
+        ) {
+          return existingReview;
+        }
+
+        // Enforce maximum regeneration limit across repeated /sessions/generate calls too (before quota deduction)
+        if (existingReview && existingReview.regeneration_count >= REVIEW_CONSTANTS.MAX_REGENERATIONS) {
           throw new AppError(
-            entitlementService.getReasonMessage(reason),
-            403,
-            reason
+            `Maximum review regenerations reached for this session (${REVIEW_CONSTANTS.MAX_REGENERATIONS} max).`,
+            429,
+            'MAX_REGENERATIONS_EXCEEDED'
           );
         }
-        quotaConsumed = true;
-      }
 
-      try {
+        let quotaConsumed = false;
+        // Enforce subscription usage limit inside the business lock to prevent concurrent bypass
+        if (targetBusinessId) {
+          session.business_id = targetBusinessId;
+          await this.checkReviewGenerationLimit(targetBusinessId);
+
+          const consumeRes = await entitlementService.consumeServiceQuota(targetBusinessId, 'ai_generation', 1);
+          if (!consumeRes.allowed || !consumeRes.success) {
+            const reason = normalizeBlockReason(consumeRes.reason || 'AI_QUOTA_EXHAUSTED');
+            throw new AppError(
+              entitlementService.getReasonMessage(reason),
+              403,
+              reason
+            );
+          }
+          quotaConsumed = true;
+        }
+
+        try {
         // Check simulated error if requested in tests
       if (data.simulatedError) {
         if (data.simulatedError === 'timeout') {
@@ -1051,8 +890,8 @@ export class ReviewService {
         }
       }
 
-      const language = data.language || session.language || 'en';
-      const rating = data.rating || session.rating || 5;
+      const language = requestedLanguage;
+      const rating = requestedRating;
 
       const { businessName, businessCategory, reviewTone } = await this.resolveBusinessContext(session.business_id);
 
@@ -1127,12 +966,10 @@ export class ReviewService {
       };
 
       let review: GeneratedReview;
-      const existingReview = this.fallbackReviews.get(data.session_id);
 
       if (existingReview) {
-        if (existingReview.regeneration_count >= 5) {
-          throw new AppError('Maximum review regenerations reached for this session (5 max).', 429, 'MAX_REGENERATIONS_EXCEEDED');
-        }
+        existingReview.language = language;
+        existingReview.rating = rating;
         existingReview.ai_provider = bestDbProvider;
         existingReview.model = bestModel;
         existingReview.token_usage = tokenUsage;
@@ -1182,6 +1019,8 @@ export class ReviewService {
         generation_history: [...existingHistory, historyItem],
       };
 
+      session.language = language;
+      session.rating = rating;
       session.status = 'review_generated';
       this.fallbackSessions.set(session.id, session);
 
@@ -1199,14 +1038,17 @@ export class ReviewService {
               model: bestModel,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,
+              edited_text: null,
               generation_time_ms: generationTimeMs,
               token_usage: tokenUsage,
               regeneration_count: review.regeneration_count,
-            });
+            }, { onConflict: 'session_id' });
 
           await this.supabase
             .from('review_sessions')
             .update({
+              language,
+              rating,
               status: 'review_generated',
               metadata: session.metadata,
             })
@@ -1236,6 +1078,7 @@ export class ReviewService {
         }
         throw err;
       }
+      });
     });
 
     this.inFlightGenerations.set(inFlightKey, generationPromise);
@@ -1300,21 +1143,60 @@ export class ReviewService {
   /**
    * Regenerate review
    */
-  async regenerateReview(sessionId: string): Promise<GeneratedReview> {
-    const session = await this.getSession(sessionId);
-    await this.validateSessionEntitlement(session);
+  async regenerateReview(
+    sessionId: string,
+    options?: {
+      rating?: number;
+      language?: string;
+      tags?: string[];
+      customer_text?: string;
+    }
+  ): Promise<GeneratedReview> {
+    const existingInFlight = this.inFlightRegenerations.get(sessionId);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
 
-    if (session.status === 'abandoned') {
-      throw new ValidationError('Cannot regenerate review for an abandoned session');
-    }
-    if (session.status === 'redirected') {
-      throw new ValidationError('Cannot regenerate review for an already completed session');
-    }
-    if (!isValidStatusTransition(session.status, 'review_generated')) {
-      throw new ValidationError(`Cannot regenerate review for session in status: ${session.status}`);
-    }
+    const regenerationPromise = this.executeWithSessionLock(sessionId, async () => {
+      const session = await this.getSession(sessionId);
+      await this.validateSessionEntitlement(session);
 
-    return this.executeWithBusinessLock(session.business_id, async () => {
+      if (session.status === 'abandoned') {
+        throw new ValidationError('Cannot regenerate review for an abandoned session');
+      }
+      if (session.status === 'redirected') {
+        throw new ValidationError('Cannot regenerate review for an already completed session');
+      }
+      if (!isValidStatusTransition(session.status, 'review_generated')) {
+        throw new ValidationError(`Cannot regenerate review for session in status: ${session.status}`);
+      }
+
+      if (typeof options?.rating === 'number' && options.rating >= 1 && options.rating <= 5) {
+        session.rating = Math.round(options.rating);
+      }
+      if (options?.language) {
+        session.language = options.language;
+      }
+      if (options?.tags !== undefined || options?.customer_text !== undefined) {
+        session.metadata = {
+          ...(session.metadata || {}),
+          ...(options.tags !== undefined ? { tags: options.tags } : {}),
+          ...(options.customer_text !== undefined ? { customer_text: options.customer_text } : {}),
+        };
+      }
+      this.fallbackSessions.set(session.id, session);
+
+      return this.executeWithBusinessLock(session.business_id, async () => {
+      const existing = this.fallbackReviews.get(sessionId) || await this.findGeneratedReview(sessionId);
+      const nextVariation = (existing?.regeneration_count || 0) + 1;
+      if (nextVariation > REVIEW_CONSTANTS.MAX_REGENERATIONS) {
+        throw new AppError(
+          `Maximum review regenerations reached for this session (${REVIEW_CONSTANTS.MAX_REGENERATIONS} max).`,
+          429,
+          'MAX_REGENERATIONS_EXCEEDED'
+        );
+      }
+
       let quotaConsumed = false;
       // Enforce subscription usage limit inside the lock
       if (session.business_id && session.business_id !== 'guest-business') {
@@ -1333,11 +1215,6 @@ export class ReviewService {
       }
 
       try {
-        const existing = this.fallbackReviews.get(sessionId) || await this.findGeneratedReview(sessionId);
-      const nextVariation = (existing?.regeneration_count || 0) + 1;
-      if (nextVariation > 5) {
-        throw new AppError('Maximum review regenerations reached for this session (5 max).', 429, 'MAX_REGENERATIONS_EXCEEDED');
-      }
 
       const { businessName, businessCategory, reviewTone } = await this.resolveBusinessContext(session.business_id);
 
@@ -1450,6 +1327,7 @@ export class ReviewService {
         ...(session.metadata || {}),
         generation_history: [...existingHistory, historyItem],
       };
+      session.status = 'review_generated';
       this.fallbackSessions.set(session.id, session);
 
       // Persist to DB
@@ -1466,14 +1344,20 @@ export class ReviewService {
               model: bestModel,
               prompt_version: REVIEW_CONSTANTS.PROMPT_VERSION,
               generated_text: generatedText,
+              edited_text: null,
               generation_time_ms: generationTimeMs,
               token_usage: review.token_usage,
               regeneration_count: nextVariation,
-            });
+            }, { onConflict: 'session_id' });
 
           await this.supabase
             .from('review_sessions')
-            .update({ metadata: session.metadata })
+            .update({
+              language: session.language || 'en',
+              rating: session.rating || 5,
+              status: 'review_generated',
+              metadata: session.metadata,
+            })
             .eq('id', sessionId);
         } catch {}
       }
@@ -1498,7 +1382,15 @@ export class ReviewService {
         }
         throw err;
       }
+      });
     });
+
+    this.inFlightRegenerations.set(sessionId, regenerationPromise);
+    try {
+      return await regenerationPromise;
+    } finally {
+      this.inFlightRegenerations.delete(sessionId);
+    }
   }
 
   /**

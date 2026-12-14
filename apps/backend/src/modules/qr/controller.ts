@@ -20,7 +20,7 @@ import {
 } from './validators';
 import { ApiResponse } from '../../shared/utils/apiResponse';
 import { AppError } from '../../shared/exceptions';
-import { getCategoryById, getDefaultTagsForCategory } from '../business/categories';
+import { getCategoryById, getDefaultTagsForCategory, resolveBusinessCategory } from '../business/categories';
 import { entitlementService, normalizeBlockReason } from '../subscription/entitlement';
 
 export class QRController {
@@ -272,7 +272,7 @@ export class QRController {
       }
 
       // Compute category and category-specific experience tags
-      const categoryInfo = getCategoryById(business.category || business.settings?.category || 'other');
+      const categoryInfo = resolveBusinessCategory(business.category, business.settings?.category);
       const configuredTags = Array.isArray(business.custom_tags) && business.custom_tags.length > 0
         ? business.custom_tags
         : Array.isArray(business.settings?.custom_tags) && business.settings.custom_tags.length > 0

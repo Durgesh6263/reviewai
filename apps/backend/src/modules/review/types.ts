@@ -118,6 +118,10 @@ export interface UpdateReviewRequest {
 
 export interface RegenerateReviewRequest {
   session_id: string;
+  rating?: number;
+  language?: string;
+  tags?: string[];
+  customer_text?: string;
 }
 
 export interface CompleteReviewRequest {

@@ -185,6 +185,30 @@ export function getCategoryById(idOrSlug?: string | null): BusinessCategory {
   );
 }
 
+/**
+ * Resolves the effective business category, preferring a valid specific
+ * settings.category whenever top-level category is missing or generic 'other'.
+ */
+export function resolveBusinessCategory(
+  category?: string | null,
+  settingsCategory?: string | null
+): BusinessCategory {
+  const cleanPrimary = typeof category === 'string' ? category.trim() : '';
+  const cleanSettings = typeof settingsCategory === 'string' ? settingsCategory.trim() : '';
+
+  if (cleanPrimary && cleanPrimary.toLowerCase() !== 'other') {
+    const primaryCat = getCategoryById(cleanPrimary);
+    if (primaryCat.id !== 'other') return primaryCat;
+  }
+
+  if (cleanSettings && cleanSettings.toLowerCase() !== 'other') {
+    const settingsCat = getCategoryById(cleanSettings);
+    if (settingsCat.id !== 'other') return settingsCat;
+  }
+
+  return getCategoryById('other');
+}
+
 export function getDefaultTagsForCategory(idOrSlug?: string | null): string[] {
   const cat = getCategoryById(idOrSlug);
   return cat.defaultTags;

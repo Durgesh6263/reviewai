@@ -16,7 +16,7 @@ import {
   DEFAULT_BUSINESS_SETTINGS,
   BusinessSettings,
 } from './types';
-import { getCategoryById, getDefaultTagsForCategory } from './categories';
+import { getCategoryById, getDefaultTagsForCategory, resolveBusinessCategory } from './categories';
 import { AppError, NotFoundError, ConflictError, AuthorizationError } from '../../shared/exceptions';
 import { parsePaginationParams, buildPaginationMeta } from '../../shared/utils/pagination';
 import { resolveGoogleBusinessIdentity, normalizeGoogleReviewUrl, maskEmail } from './google-business';
@@ -253,8 +253,7 @@ export class BusinessService {
       );
       const notificationEmail = String(userSettings.notification_email || data.email || '');
 
-      const categoryInput = (data as any).category || userSettings.category || 'other';
-      const categoryInfo = getCategoryById(categoryInput);
+      const categoryInfo = resolveBusinessCategory((data as any).category, userSettings.category);
       const initialTags = Array.isArray((data as any).custom_tags) && (data as any).custom_tags.length > 0
         ? (data as any).custom_tags
         : Array.isArray(userSettings.tags) && userSettings.tags.length > 0
@@ -515,7 +514,10 @@ export class BusinessService {
     let updatedCategory = existingSettings.category;
     let updatedCategoryName = existingSettings.category_name;
     if (inputCategory) {
-      const catInfo = getCategoryById(inputCategory);
+      const catInfo =
+        (data as any).category || (settings as any)?.category
+          ? resolveBusinessCategory((data as any).category, (settings as any)?.category)
+          : getCategoryById(inputCategory);
       updatedCategory = catInfo.id;
       updatedCategoryName = catInfo.name;
       updateData.category = catInfo.id;

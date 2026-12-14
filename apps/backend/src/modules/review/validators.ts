@@ -75,6 +75,10 @@ export const updateReviewSchema = z.object({
 export const regenerateReviewSchema = z.object({
   body: z.object({
     session_id: sessionIdSchema,
+    rating: ratingSchema.optional(),
+    language: languageSchema,
+    tags: z.array(z.string().min(1).max(50)).max(10).optional(),
+    customer_text: z.string().max(1000).optional(),
   }),
 });
 

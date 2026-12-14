@@ -227,7 +227,13 @@ export class ReviewController {
         try { body = JSON.parse(body); } catch {}
       }
       const sessionId = (body?.session_id || req.params?.sessionId || 'guest-session') as string;
-      const review = await this.reviewService.regenerateReview(sessionId);
+      const options = {
+        rating: typeof body?.rating === 'number' ? body.rating : undefined,
+        language: typeof body?.language === 'string' && body.language.trim() ? body.language.trim() : undefined,
+        tags: Array.isArray(body?.tags) ? body.tags.filter((t: unknown): t is string => typeof t === 'string') : undefined,
+        customer_text: typeof body?.customer_text === 'string' ? body.customer_text : undefined,
+      };
+      const review = await this.reviewService.regenerateReview(sessionId, options);
       res.json(successResponse({ review }, 'Review regenerated successfully'));
     } catch (error) {
       next(error);

@@ -26,7 +26,8 @@ import { api } from '@/lib/api-client';
 import { toast } from 'react-hot-toast';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { sendReliableAnalyticsBeacon, openGoogleReviewDestination } from '@/lib/analytics-beacon';
-import { getDefaultTagsForCategory, getCategoryById } from '@/lib/categories';
+import { getDefaultTagsForCategory, getCategoryById, resolveBusinessCategory } from '@/lib/categories';
+import { buildClientFallbackReview } from '@/lib/review-fallback';
 import { safeSessionStorage } from '@/lib/storage';
 
 interface BusinessInfo {
@@ -144,6 +145,7 @@ export default function PublicReviewPage() {
   const [isCopied, setIsCopied] = useState(false);
   const [copyFallbackMessage, setCopyFallbackMessage] = useState<string | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const isGeneratingRef = useRef(false);
   const isRedirectingRef = useRef(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -271,6 +273,38 @@ export default function PublicReviewPage() {
     setRetryCount((prev) => prev + 1);
   };
 
+  // Handle explicit backend restriction errors (never allow offline fallback to bypass them)
+  const handleExplicitRestrictionError = (err: any): boolean => {
+    const httpStatus = err?.response?.status;
+    if (typeof httpStatus !== 'number' || httpStatus < 400 || httpStatus >= 500) {
+      return false;
+    }
+
+    const errCode = err?.response?.data?.code;
+    const apiMsg = err?.response?.data?.error || err?.response?.data?.message;
+    const message =
+      typeof apiMsg === 'string' && apiMsg
+        ? apiMsg
+        : 'This review action is restricted for this business.';
+
+    if (
+      [
+        'TRIAL_EXPIRED',
+        'SUBSCRIPTION_EXPIRED',
+        'QR_QUOTA_EXHAUSTED',
+        'CANCELED',
+        'SUSPENDED',
+        'BUSINESS_INACTIVE',
+        'BUSINESS_DELETED',
+      ].includes(errCode)
+    ) {
+      setLoadError(message);
+    }
+
+    toast.error(message);
+    return true;
+  };
+
   // Helper to start or retrieve session in database (idempotent & cached)
   const ensureSession = async (selectedRating = rating, selectedLang = language): Promise<string | null> => {
     if (sessionId) return sessionId;
@@ -296,7 +330,11 @@ export default function PublicReviewPage() {
         safeSetStorage(`reviewai_session_${normalizedSlug}`, newSessionId);
       }
       return newSessionId;
-    } catch (e) {
+    } catch (e: any) {
+      const httpStatus = e?.response?.status;
+      if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500) {
+        throw e;
+      }
       console.warn('Session tracking fallback:', e);
       return null;
     }
@@ -316,17 +354,25 @@ export default function PublicReviewPage() {
     }
     setSelectedTags(newTags);
 
-    const activeSessId = sessionId || await ensureSession(rating, language);
-    if (activeSessId) {
-      api.post('/review/sessions/tags', { session_id: activeSessId, tags: newTags }).catch(() => {});
+    try {
+      const activeSessId = sessionId || await ensureSession(rating, language);
+      if (activeSessId) {
+        api.post('/review/sessions/tags', { session_id: activeSessId, tags: newTags }).catch(() => {});
+      }
+    } catch (err: any) {
+      handleExplicitRestrictionError(err);
     }
   };
 
-  // Generate review suggestion when user changes rating or language (if already started)
+  // Generate review suggestion when user starts or switches rating/language
   const generateReview = async (selectedRating = rating, selectedLang = language, variation = 0) => {
+    if (isGeneratingRef.current) return;
+    isGeneratingRef.current = true;
     setIsGenerating(true);
     setCopyFallbackMessage(null);
     setIsCopied(false);
+
+    let scrollOnFinish = false;
 
     try {
       const currentSessId = await ensureSession(selectedRating, selectedLang);
@@ -341,87 +387,137 @@ export default function PublicReviewPage() {
         variation,
       });
 
-      const text = res?.data?.review?.generated_text || res?.review?.generated_text;
       const reviewObj = res?.data?.review || res?.review;
+      const text = reviewObj?.generated_text;
       const isTemplateFallback =
         reviewObj?.model === 'template-fallback' ||
         reviewObj?.token_usage?.source === 'fallback';
       if (text) {
         setReviewText(text);
         setDraftSource(isTemplateFallback ? 'fallback' : 'ai');
+        setRegenerationCount(typeof reviewObj?.regeneration_count === 'number' ? reviewObj.regeneration_count : 0);
+        setHasGenerated(true);
+        scrollOnFinish = true;
       } else {
         throw new Error('Fallback review required');
       }
-    } catch {
-      setDraftSource('fallback');
-      // Local fallback in case backend is unreachable — preserves customer notes and reflects actual rating neutrally
-      const bizName = business?.name || 'this business';
-      const cleanNotes = customerNotes.trim();
-      const notesPrefix = cleanNotes ? `${cleanNotes}. ` : '';
-      const highlights = selectedTags.length > 0 ? ` Highlights noted: ${selectedTags.slice(0, 3).join(', ')}.` : '';
-      if (selectedRating >= 4) {
-        if (selectedLang === 'hi') {
-          setReviewText(`${notesPrefix}${bizName} में मेरा अनुभव बहुत अच्छा रहा। स्टाफ विनम्र था और सेवा संतोषजनक रही।${highlights}`);
-        } else if (selectedLang === 'hinglish') {
-          setReviewText(`${notesPrefix}${bizName} me mera experience kaafi accha raha. Staff supportive tha aur service smooth thi.${highlights}`);
-        } else if (selectedLang === 'es') {
-          setReviewText(`${notesPrefix}Tuve una muy buena experiencia en ${bizName}. El personal fue amable y atento.${highlights}`);
-        } else {
-          setReviewText(`${notesPrefix}I had a positive experience at ${bizName}. The staff was attentive and courteous.${highlights}`);
-        }
-      } else if (selectedRating === 3) {
-        if (selectedLang === 'hi') {
-          setReviewText(`${notesPrefix}${bizName} में मेरा अनुभव सामान्य रहा। कुछ पहलू ठीक थे, लेकिन सुधार की गुंजाइश है।${highlights}`);
-        } else if (selectedLang === 'hinglish') {
-          setReviewText(`${notesPrefix}${bizName} me mera experience average raha. Kuch cheezein theek thi, par improvement ki zaroorat hai.${highlights}`);
-        } else {
-          setReviewText(`${notesPrefix}My experience at ${bizName} was mixed overall. Some aspects were fine, though there are areas that could be improved.${highlights}`);
-        }
+    } catch (err: any) {
+      // Never bypass expired subscriptions, exhausted quotas, or explicit backend restrictions with offline fallback
+      if (handleExplicitRestrictionError(err)) {
+        return;
+      }
+
+      // Preserve existing/edited text if customer already has a draft and generation fails
+      if (hasGenerated && reviewText.trim()) {
+        const apiMsg = err?.response?.data?.error || err?.response?.data?.message;
+        toast.error(typeof apiMsg === 'string' && apiMsg ? apiMsg : 'Unable to generate a new draft. Your current draft has been preserved.');
       } else {
-        if (selectedLang === 'hi') {
-          setReviewText(`${notesPrefix}दुर्भाग्यवश ${bizName} में मेरा अनुभव उम्मीद के अनुसार नहीं रहा। सेवा में सुधार की आवश्यकता है।${highlights}`);
-        } else if (selectedLang === 'hinglish') {
-          setReviewText(`${notesPrefix}${bizName} me mera experience expectations ke mutabik nahi raha. Service aur response improve hona chahiye.${highlights}`);
-        } else {
-          setReviewText(`${notesPrefix}Unfortunately, my experience at ${bizName} did not meet expectations and could be improved.${highlights}`);
-        }
+        setDraftSource('fallback');
+        setReviewText(
+          buildClientFallbackReview({
+            businessName: business?.name || 'this business',
+            rating: selectedRating,
+            language: selectedLang,
+            tags: selectedTags,
+            customerNotes,
+          })
+        );
+        setHasGenerated(true);
+        scrollOnFinish = true;
       }
     } finally {
+      isGeneratingRef.current = false;
       setIsGenerating(false);
-      setHasGenerated(true);
 
-      // Scroll to review box on mobile
-      setTimeout(() => {
-        reviewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 100);
+      if (scrollOnFinish) {
+        // Scroll to review box on mobile
+        setTimeout(() => {
+          reviewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 100);
+      }
     }
   };
 
   const handleRatingSelect = async (star: number) => {
+    if (isGeneratingRef.current) return;
     setRating(star);
     setIsFeedbackSubmitted(false);
-    const activeSessionId = await ensureSession(star, language);
+    try {
+      const activeSessionId = await ensureSession(star, language);
 
-    if (activeSessionId) {
-      api.post('/review/sessions/rating', { session_id: activeSessionId, rating: star }).catch(() => {});
+      if (activeSessionId) {
+        api.post('/review/sessions/rating', { session_id: activeSessionId, rating: star }).catch(() => {});
+      }
+
+      // Equal access & neutral review drafting across all ratings (1 to 5 stars) without gating
+      generateReview(star, language, 0);
+    } catch (err: any) {
+      handleExplicitRestrictionError(err);
     }
-
-    // Equal access & neutral review drafting across all ratings (1 to 5 stars) without gating
-    generateReview(star, language, 0);
   };
 
   const handleLanguageChange = (code: string) => {
+    if (isGeneratingRef.current) return;
     setLanguage(code);
     if (hasGenerated) {
       generateReview(rating, code, 0);
     }
   };
 
-  const handleRegenerate = () => {
-    const nextCount = regenerationCount + 1;
-    setRegenerationCount(nextCount);
-    generateReview(rating, language, nextCount);
-    toast.success('Generated a new review variation!');
+  const handleRegenerate = async () => {
+    if (isGeneratingRef.current || isGenerating) return;
+    isGeneratingRef.current = true;
+    setIsGenerating(true);
+
+    try {
+      const activeSessId = await ensureSession(rating, language);
+      if (!activeSessId) {
+        throw new Error('Session unavailable for regeneration. Your current draft has been preserved.');
+      }
+
+      const res = await api.post<any>('/review/sessions/regenerate', {
+        session_id: activeSessId,
+        rating,
+        language,
+        tags: selectedTags,
+        customer_text: customerNotes || undefined,
+      });
+
+      const reviewObj = res?.data?.review || res?.review;
+      const text = reviewObj?.generated_text;
+      if (!text) {
+        throw new Error('Empty response from review regeneration. Your current draft has been preserved.');
+      }
+
+      const isTemplateFallback =
+        reviewObj?.model === 'template-fallback' ||
+        reviewObj?.token_usage?.source === 'fallback';
+
+      setReviewText(text);
+      setDraftSource(isTemplateFallback ? 'fallback' : 'ai');
+      setRegenerationCount(
+        typeof reviewObj?.regeneration_count === 'number'
+          ? reviewObj.regeneration_count
+          : regenerationCount + 1
+      );
+      setIsCopied(false);
+      setCopyFallbackMessage(null);
+      toast.success('Generated a new review variation!');
+    } catch (err: any) {
+      if (handleExplicitRestrictionError(err)) {
+        return;
+      }
+      // Preserve edited/existing reviewText cleanly on failure
+      const apiMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message;
+      toast.error(
+        typeof apiMsg === 'string' && apiMsg
+          ? apiMsg
+          : 'Unable to regenerate right now. Your edited draft has been preserved.'
+      );
+    } finally {
+      isGeneratingRef.current = false;
+      setIsGenerating(false);
+    }
   };
 
   // Submit private feedback (1-3 stars)
@@ -771,7 +867,7 @@ export default function PublicReviewPage() {
                   ? business.settings.custom_tags
                   : (business?.settings?.tags && business.settings.tags.length > 0)
                   ? business.settings.tags
-                  : getDefaultTagsForCategory(business?.category || business?.settings?.category)
+                  : getDefaultTagsForCategory(resolveBusinessCategory(business?.category, business?.settings?.category).id)
                 ).map((tag) => {
                   const isSelected = selectedTags.includes(tag);
                   return (
